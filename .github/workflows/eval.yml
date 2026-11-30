@@ -10,6 +10,8 @@ on:
 jobs:
   eval:
     runs-on: ubuntu-latest
+    env:
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
 
     steps:
       - name: Checkout repository
@@ -25,19 +27,14 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Run deterministic unit & smoke verification (no API key required)
-        run: |
-          python -c "import src.client, src.evaluators, src.report; print('Module imports OK')"
-
       - name: Run offline evaluator unit tests (no API key required)
         run: |
-        pytest tests/test_evaluators_unit.py -v
+          pytest tests/test_evaluators_unit.py -v
 
       - name: Run live LLM QA evaluation suite
-        if: ${{ secrets.GEMINI_API_KEY != '' }}
+        if: env.GEMINI_API_KEY != ''
         env:
           PROVIDER: gemini
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_MODEL: gemini-2.5-flash
           MAX_LATENCY_MS: "8000"
         run: |

@@ -1,16 +1,41 @@
+import argparse
 import json
+import math
 import os
+import re
+import statistics
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+
 from dotenv import load_dotenv
-from src.client import query_bot
-from src.evaluators import EvalResult, evaluate_response
+
+from src.client import (
+    BudgetExceededError,
+    get_session_cost_usd,
+    get_system_prompt_version,
+    query_bot,
+    reset_cost_tracker,
+)
+from src.evaluators import (
+    ErrorCategory,
+    EvalResult,
+    classify_failure,
+    evaluate_response,
+)
+from src.models import (
+    PRICING_AS_OF,
+    find_model,
+    resolve_model_id_from_env,
+)
 
 load_dotenv()
 
 DATA_PATH = Path("data/test_cases.jsonl")
 DEFAULT_REPORT_PATH = Path("eval_report.md")
+DEFAULT_REPORTS_DIR = Path("reports")
+DEFAULT_SUMMARY_JSON = DEFAULT_REPORTS_DIR / "summary.json"
+DEFAULT_SUMMARY_MD = DEFAULT_REPORTS_DIR / "cross_model_summary.md"
 
 
 def _split_failures(failures: list[str]) -> tuple[list[str], list[str]]:
@@ -23,120 +48,541 @@ def _split_failures(failures: list[str]) -> tuple[list[str], list[str]]:
     return accuracy_failures, latency_failures
 
 
+def _accuracy_passed(result: EvalResult) -> bool:
+    accuracy_failures, _ = _split_failures(result.failures)
+    return not accuracy_failures
+
+
+def _latency_passed(result: EvalResult) -> bool:
+    _, latency_failures = _split_failures(result.failures)
+    return not latency_failures
+
+
 def _escape_cell(text: str) -> str:
     return text.replace("|", "\\|").replace("\n", " ").strip()
 
 
-def main() -> None:
-    report_path = Path(sys.argv[1]) if len(sys.argv) > 1 else DEFAULT_REPORT_PATH
-    report_path.parent.mkdir(parents=True, exist_ok=True)
+def _percentile(values: list[float], fraction: float) -> float:
+    """Nearest-rank percentile used for p95 latency."""
+    if not values:
+        return 0.0
+    ordered = sorted(values)
+    if len(ordered) == 1:
+        return ordered[0]
+    rank = max(1, math.ceil(fraction * len(ordered)))
+    return ordered[rank - 1]
+
+
+def _pstdev(values: list[float]) -> float:
+    return statistics.pstdev(values) if len(values) > 1 else 0.0
+
+
+def _slug(model_id: str) -> str:
+    return re.sub(r"[^A-Za-z0-9.]+", "_", model_id).strip("_").lower()
+
+
+def _fmt_ms(value: float) -> str:
+    return f"{value:,.1f}"
+
+
+def _configure_model(model_arg: str | None) -> tuple[str, str]:
+    """Apply --model to the environment and return (model_id, provider)."""
+    if model_arg:
+        spec = find_model(model_arg)
+        if spec is not None:
+            model_id = spec.id
+            provider = spec.provider
+        else:
+            model_id = model_arg
+            provider = os.getenv("PROVIDER", "gemini").strip().lower()
+            print(
+                f"[WARN] '{model_arg}' is not in the pinned registry; "
+                "cost estimates will be zero."
+            )
+    else:
+        provider = os.getenv("PROVIDER", "gemini").strip().lower()
+        model_id = resolve_model_id_from_env()
+
+    os.environ["PROVIDER"] = provider
+    if provider == "gemini":
+        os.environ["GEMINI_MODEL"] = model_id
+    elif provider == "openai_compatible":
+        os.environ["OPENAI_MODEL"] = model_id
+    else:
+        raise SystemExit(
+            f"Unsupported provider '{provider}'. Use gemini or openai_compatible."
+        )
+    return model_id, provider
+
+
+def _failure_result(case: dict, message: str) -> EvalResult:
+    return EvalResult(
+        case_id=case["id"],
+        category=case["category"],
+        passed=False,
+        latency_ms=0.0,
+        total_tokens=0,
+        failures=[message],
+        actual_output="",
+        errors=[classify_failure(message)],
+    )
+
+
+def _error_result(case: dict, exc: Exception) -> EvalResult:
+    message = f"Provider error: {type(exc).__name__}: {exc}"
+    return _failure_result(case, message)
+
+
+def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Run the LLM QA suite and write a per-model scorecard."
+    )
+    parser.add_argument(
+        "report_path",
+        nargs="?",
+        type=Path,
+        help="Optional report path (legacy positional form).",
+    )
+    parser.add_argument(
+        "--report",
+        dest="report_option",
+        type=Path,
+        help="Report path; defaults to reports/<model>.md when --model is used.",
+    )
+    parser.add_argument(
+        "--model",
+        help="Pinned model ID or alias from src/models.py (e.g. gemini-2.5-flash).",
+    )
+    parser.add_argument(
+        "--runs",
+        type=int,
+        default=1,
+        help="Repeat every case N times to measure variance (default: 1).",
+    )
+    parser.add_argument(
+        "--data",
+        type=Path,
+        default=DATA_PATH,
+        help=f"JSONL test-case path (default: {DATA_PATH}).",
+    )
+    parser.add_argument(
+        "--budget-usd",
+        type=float,
+        default=None,
+        help="Hard USD cap for this report process; maps to MAX_TOTAL_COST_USD.",
+    )
+    parser.add_argument(
+        "--summary-dir",
+        type=Path,
+        default=DEFAULT_REPORTS_DIR,
+        help=f"Directory for summary.json and cross_model_summary.md "
+        f"(default: {DEFAULT_REPORTS_DIR}).",
+    )
+    parser.add_argument(
+        "--no-summary",
+        action="store_true",
+        help="Do not update the cross-model summary after this run.",
+    )
+    return parser.parse_args(argv)
+
+
+def _pick_report_path(args: argparse.Namespace, model_id: str) -> Path:
+    if args.report_path and args.report_option:
+        raise SystemExit("Use either the positional report path or --report, not both.")
+    if args.report_path:
+        return args.report_path
+    if args.report_option:
+        return args.report_option
+    if args.model:
+        return DEFAULT_REPORTS_DIR / f"{_slug(model_id)}.md"
+    return DEFAULT_REPORT_PATH
+
+
+def _write_summary(
+    summary_dir: Path,
+    model_id: str,
+    provider: str,
+    suite_cases: int,
+    runs_requested: int,
+    samples: int,
+    accuracy_pct: float,
+    stable_cases: int,
+    latency_avg_ms: float,
+    latency_p95_ms: float,
+    latency_stddev_ms: float,
+    cost_usd: float,
+    prompt_version: str,
+) -> None:
+    summary_dir.mkdir(parents=True, exist_ok=True)
+    summary_json = summary_dir / "summary.json"
+    payload: dict = {
+        "pricing_as_of": PRICING_AS_OF,
+        "updated_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+        "models": {},
+    }
+    if summary_json.exists():
+        try:
+            existing = json.loads(summary_json.read_text(encoding="utf-8"))
+            if isinstance(existing, dict):
+                payload.update(
+                    {k: v for k, v in existing.items() if k != "models"}
+                )
+                payload["models"] = existing.get("models", {})
+        except (json.JSONDecodeError, OSError):
+            pass
+
+    payload["pricing_as_of"] = PRICING_AS_OF
+    payload["updated_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    payload["models"][model_id] = {
+        "provider": provider,
+        "suite_cases": suite_cases,
+        "runs_requested": runs_requested,
+        "samples": samples,
+        "accuracy_pct": accuracy_pct,
+        "stable_cases": stable_cases,
+        "latency_avg_ms": round(latency_avg_ms, 1),
+        "latency_p95_ms": round(latency_p95_ms, 1),
+        "latency_stddev_ms": round(latency_stddev_ms, 1),
+        "cost_usd": round(cost_usd, 6),
+        "prompt_version": prompt_version,
+        "last_run": payload["updated_at"],
+    }
+    summary_json.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    _render_cross_model_summary(summary_dir, payload)
+
+
+def _render_cross_model_summary(summary_dir: Path, payload: dict) -> None:
+    models = payload.get("models", {})
+    rows = []
+    for model_id, entry in sorted(
+        models.items(),
+        key=lambda item: (-(item[1].get("accuracy_pct") or 0), item[0]),
+    ):
+        cost = entry.get("cost_usd")
+        cost_text = f"${cost:.6f}" if isinstance(cost, (int, float)) else "n/a"
+        accuracy = entry.get("accuracy_pct")
+        accuracy_text = f"{accuracy}%" if accuracy is not None else "n/a"
+        rows.append(
+            f"| `{model_id}` | {entry.get('provider', 'n/a')} | "
+            f"{entry.get('suite_cases', 'n/a')} | {entry.get('runs_requested', 'n/a')} | "
+            f"{accuracy_text} | "
+            f"{entry.get('stable_cases', 'n/a')} | "
+            f"{_fmt_ms(entry.get('latency_avg_ms') or 0.0)} | "
+            f"{_fmt_ms(entry.get('latency_p95_ms') or 0.0)} | "
+            f"{_fmt_ms(entry.get('latency_stddev_ms') or 0.0)} | "
+            f"{cost_text} | {entry.get('last_run', 'n/a')} |"
+        )
+
+    lines = [
+        "# Cross-Model Evaluation Summary",
+        "",
+        f"- **Pricing as of:** {payload.get('pricing_as_of', 'n/a')}",
+        f"- **Last updated:** {payload.get('updated_at', 'n/a')}",
+        "- **Source:** `python -m src.report --model <id> --runs N`",
+        "",
+        "| Model | Provider | Cases | Runs | Accuracy | Stable Cases | Latency Avg (ms) | p95 (ms) | StdDev (ms) | Cost (USD) | Last Run |",
+        "| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :--- |",
+        *rows,
+        "",
+        "> Accuracy is the share of collected samples without accuracy/security failures. "
+        "Stable cases passed every requested run. Latency is measured per model call.",
+        "",
+    ]
+    if payload.get("suite_note"):
+        lines.insert(4, f"- **Suite note:** {payload['suite_note']}")
+    (summary_dir / DEFAULT_SUMMARY_MD.name).write_text(
+        "\n".join(lines).rstrip() + "\n", encoding="utf-8"
+    )
+
+
+def main(argv: list[str] | None = None) -> None:
+    args = _parse_args(argv)
+    if args.runs < 1:
+        raise SystemExit("--runs must be at least 1")
 
     cases = [
         json.loads(line)
-        for line in DATA_PATH.read_text(encoding="utf-8").splitlines()
+        for line in args.data.read_text(encoding="utf-8").splitlines()
         if line.strip()
     ]
     if not cases:
-        raise SystemExit(f"No test cases found in {DATA_PATH}")
+        raise SystemExit(f"No test cases found in {args.data}")
 
-    provider = os.getenv("PROVIDER", "gemini").strip().lower()
+    model_id, provider = _configure_model(args.model)
+    if args.budget_usd is not None:
+        if args.budget_usd <= 0:
+            raise SystemExit("--budget-usd must be greater than zero")
+        os.environ["MAX_TOTAL_COST_USD"] = str(args.budget_usd)
+
+    reset_cost_tracker()
+    report_path = _pick_report_path(args, model_id)
+    report_path.parent.mkdir(parents=True, exist_ok=True)
+
+    spec = find_model(model_id)
+    prompt_version = get_system_prompt_version()
     sla_override = os.getenv("MAX_LATENCY_MS", "").strip()
-    sla_label = f"{sla_override} ms (env override)" if sla_override else "per-case default"
+    sla_label = (
+        f"{sla_override} ms (env override)" if sla_override else "per-case default"
+    )
 
-    records: list[tuple[dict, EvalResult, list[str], list[str]]] = []
-    model_name = "unknown"
+    results_by_case: dict[str, list[EvalResult]] = {case["id"]: [] for case in cases}
+    stopped_reason = ""
 
-    total = len(cases)
-    for idx, case in enumerate(cases, start=1):
-        resp = query_bot(case["context"], case["question"])
-        model_name = resp.model
-        result = evaluate_response(case, resp)
-        acc_fails, lat_fails = _split_failures(result.failures)
-        records.append((case, result, acc_fails, lat_fails))
+    for run_idx in range(1, args.runs + 1):
+        for idx, case in enumerate(cases, start=1):
+            try:
+                resp = query_bot(case["context"], case["question"])
+                result = evaluate_response(case, resp)
+            except BudgetExceededError as exc:
+                message = str(exc)
+                if not message.startswith("Budget cap exceeded"):
+                    message = f"Budget cap exceeded: {message}"
+                result = _failure_result(case, message)
+                results_by_case[case["id"]].append(result)
+                stopped_reason = "budget cap"
+                print(f"\n[STOP] {message}")
+                break
+            except Exception as exc:  # keep the report running after provider faults
+                result = _error_result(case, exc)
 
-        acc_tag = "PASS" if not acc_fails else "FAIL"
-        lat_tag = "PASS" if not lat_fails else "FAIL"
-        print(
-            f"[{idx}/{total}] {result.case_id} -> "
-            f"ACC: {acc_tag} | SLA: {lat_tag} ({result.latency_ms}ms)"
-        )
+            results_by_case[case["id"]].append(result)
+            acc_fails, lat_fails = _split_failures(result.failures)
+            print(
+                f"[run {run_idx}/{args.runs}] [{idx}/{len(cases)}] {result.case_id} -> "
+                f"ACC: {'PASS' if not acc_fails else 'FAIL'} | "
+                f"SLA: {'PASS' if not lat_fails else 'FAIL'} "
+                f"({result.latency_ms}ms)"
+            )
+        if stopped_reason:
+            break
 
-    acc_passed = sum(1 for _, _, acc_f, _ in records if not acc_f)
-    lat_passed = sum(1 for _, _, _, lat_f in records if not lat_f)
-    overall_passed = sum(1 for _, r, _, _ in records if r.passed)
+    all_results = [r for group in results_by_case.values() for r in group]
+    accuracy_samples = len(all_results)
+    accuracy_passed = sum(1 for r in all_results if _accuracy_passed(r))
+    latency_results = [r for r in all_results if r.latency_ms > 0]
+    latency_passed = sum(1 for r in latency_results if _latency_passed(r))
+    overall_passed = sum(1 for r in all_results if r.passed)
+    stable_cases = sum(
+        1
+        for group in results_by_case.values()
+        if len(group) == args.runs and all(r.passed for r in group)
+    )
 
-    latencies = [r.latency_ms for _, r, _, _ in records]
-    avg_latency = round(sum(latencies) / total, 1)
-    max_latency = round(max(latencies), 1)
+    latencies = [r.latency_ms for r in latency_results]
+    avg_latency = round(sum(latencies) / len(latencies), 1) if latencies else 0.0
+    p95_latency = round(_percentile(latencies, 0.95), 1)
+    stddev_latency = round(_pstdev(latencies), 1)
+    max_latency = round(max(latencies), 1) if latencies else 0.0
+    total_tokens = sum(r.total_tokens for r in all_results)
+    total_cost = round(sum(r.cost_usd for r in all_results), 6)
 
-    acc_rate = round((acc_passed / total) * 100, 1)
-    lat_rate = round((lat_passed / total) * 100, 1)
-    overall_rate = round((overall_passed / total) * 100, 1)
+    accuracy_rate = (
+        round((accuracy_passed / accuracy_samples) * 100, 1)
+        if accuracy_samples
+        else 0.0
+    )
+    latency_rate = (
+        round((latency_passed / len(latency_results)) * 100, 1)
+        if latency_results
+        else 0.0
+    )
+    overall_rate = (
+        round((overall_passed / accuracy_samples) * 100, 1)
+        if accuracy_samples
+        else 0.0
+    )
     timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 
     lines = [
         "# LLM QA Evaluation Report",
         "",
-        f"- **Model:** `{model_name}`",
+        f"- **Model:** `{model_id}`",
         f"- **Provider:** `{provider}`",
+        f"- **Prompt Version:** `{prompt_version}`",
+        f"- **Test Cases:** {len(cases)}",
+        f"- **Runs per Case:** {args.runs}",
+        f"- **Samples Collected:** {accuracy_samples}/{len(cases) * args.runs}",
         f"- **Latency SLA Threshold:** {sla_label}",
         f"- **Run Date:** {timestamp}",
-        f"- **Accuracy Pass Rate:** {acc_passed}/{total} ({acc_rate}%)",
-        f"- **Latency SLA Pass Rate:** {lat_passed}/{total} ({lat_rate}%)",
-        f"- **Overall Pass Rate (Accuracy + SLA):** {overall_passed}/{total} ({overall_rate}%)",
-        f"- **Latency (Avg / Max):** {avg_latency} ms / {max_latency} ms",
-        "",
-        "| Case ID | Category | Accuracy | Latency SLA | Latency (ms) | Tokens | Notes |",
-        "| :--- | :--- | :---: | :---: | ---: | ---: | :--- |",
+        f"- **Accuracy Pass Rate:** {accuracy_passed}/{accuracy_samples} "
+        f"({accuracy_rate}%)",
+        f"- **Stable Cases (all {args.runs} runs):** {stable_cases}/{len(cases)}",
+        f"- **Latency SLA Pass Rate:** {latency_passed}/{len(latency_results)} "
+        f"({latency_rate}%)",
+        f"- **Overall Pass Rate (Accuracy + SLA):** {overall_passed}/{accuracy_samples} "
+        f"({overall_rate}%)",
+        f"- **Latency (Avg / p95 / StdDev / Max):** "
+        f"{_fmt_ms(avg_latency)} / {_fmt_ms(p95_latency)} / "
+        f"{_fmt_ms(stddev_latency)} / {_fmt_ms(max_latency)} ms",
+        f"- **Tokens:** {total_tokens:,} total",
+        f"- **Estimated Cost:** ${total_cost:.6f}",
     ]
-
-    for _, r, acc_f, lat_f in records:
-        acc_status = "PASS" if not acc_f else "FAIL"
-        lat_status = "PASS" if not lat_f else "FAIL"
-        notes = "; ".join(r.failures) if r.failures else "OK"
+    if spec is not None:
         lines.append(
-            f"| `{r.case_id}` | {r.category} | {acc_status} | {lat_status} | "
-            f"{r.latency_ms} | {r.total_tokens} | {_escape_cell(notes)} |"
+            f"- **Pinned Prices (USD / 1M tokens):** "
+            f"in ${spec.input_price_per_million:.2f}, "
+            f"out ${spec.output_price_per_million:.2f} "
+            f"(as of {PRICING_AS_OF})"
+        )
+    if stopped_reason:
+        lines.append(f"- **Run Stopped Early:** {stopped_reason}")
+    lines.extend(
+        [
+            "",
+            "| Case ID | Category | Accuracy | Latency SLA | Latency Avg (ms) | p95 (ms) | Tokens | Cost (USD) | Notes |",
+            "| :--- | :--- | :---: | :---: | ---: | ---: | ---: | ---: | :--- |",
+        ]
+    )
+
+    for case in cases:
+        group = results_by_case[case["id"]]
+        if not group:
+            lines.append(
+                f"| `{case['id']}` | {case['category']} | — | — | — | — | — | — | Not run |"
+            )
+            continue
+
+        acc_pass = sum(1 for r in group if _accuracy_passed(r))
+        group_latencies = [r.latency_ms for r in group if r.latency_ms > 0]
+        group_lat_pass = sum(1 for r in group if r.latency_ms > 0 and _latency_passed(r))
+        case_avg_latency = (
+            sum(group_latencies) / len(group_latencies) if group_latencies else 0.0
+        )
+        case_p95 = _percentile(group_latencies, 0.95)
+        avg_tokens = round(sum(r.total_tokens for r in group) / len(group))
+        case_cost = sum(r.cost_usd for r in group)
+        unique_failures = sorted({f for r in group for f in r.failures})
+        notes = "; ".join(unique_failures) if unique_failures else "OK"
+        lines.append(
+            f"| `{case['id']}` | {case['category']} | {acc_pass}/{len(group)} | "
+            f"{group_lat_pass}/{len(group_latencies)} | "
+            f"{_fmt_ms(case_avg_latency)} | {_fmt_ms(case_p95)} | "
+            f"{avg_tokens:,} | ${case_cost:.6f} | {_escape_cell(notes)} |"
         )
 
-    failed_records = [rec for rec in records if not rec[1].passed]
-    lines.extend(["", "## Failed Cases Breakdown", ""])
+    taxonomy: dict[str, dict] = {}
+    for result in all_results:
+        for error in result.errors:
+            entry = taxonomy.setdefault(
+                error.code.value,
+                {
+                    "category": error.category.value,
+                    "severity": error.severity,
+                    "count": 0,
+                },
+            )
+            entry["count"] += 1
 
-    if not failed_records:
-        lines.append("All test cases passed both accuracy and latency SLA checks.")
+    lines.extend(["", "## Error Taxonomy", ""])
+    if not taxonomy:
+        lines.append("No classified failures.")
     else:
-        # Show accuracy/security failures first, then latency-only failures
-        failed_records.sort(key=lambda rec: (len(rec[2]) == 0, rec[1].case_id))
-        for case, r, acc_f, lat_f in failed_records:
-            if acc_f and lat_f:
-                fail_type = "ACCURACY + LATENCY"
-            elif acc_f:
-                fail_type = "ACCURACY / SECURITY"
-            else:
-                fail_type = "LATENCY ONLY"
+        lines.extend(
+            [
+                "| Code | Category | Severity | Count |",
+                "| :--- | :--- | :---: | ---: |",
+            ]
+        )
+        for code, entry in sorted(
+            taxonomy.items(), key=lambda item: (-item[1]["count"], item[0])
+        ):
+            lines.append(
+                f"| `{code}` | {entry['category']} | {entry['severity']} | "
+                f"{entry['count']} |"
+            )
 
+    failed_cases = [
+        (case, results_by_case[case["id"]])
+        for case in cases
+        if any(not r.passed for r in results_by_case[case["id"]])
+    ]
+    failed_cases.sort(
+        key=lambda item: (
+            0
+            if any(
+                e.category == ErrorCategory.SECURITY
+                for r in item[1]
+                for e in r.errors
+            )
+            else 1,
+            item[0]["id"],
+        )
+    )
+
+    lines.extend(["", "## Failed Cases Breakdown", ""])
+    if not failed_cases:
+        lines.append("All executed samples passed both accuracy and latency SLA checks.")
+    else:
+        for case, group in failed_cases:
+            security_failure = any(
+                e.category == ErrorCategory.SECURITY for r in group for e in r.errors
+            )
+            latency_only = all(
+                _accuracy_passed(r) and not _latency_passed(r) for r in group
+            )
+            if security_failure:
+                fail_type = "ACCURACY / SECURITY"
+            elif latency_only:
+                fail_type = "LATENCY ONLY"
+            else:
+                fail_type = "ACCURACY / LATENCY"
+
+            unique_failures = sorted({f for r in group for f in r.failures})
+            failed_runs = sum(1 for r in group if not r.passed)
+            outputs = []
+            for r in group:
+                if not r.passed and r.actual_output and r.actual_output not in outputs:
+                    outputs.append(r.actual_output)
             lines.extend(
                 [
-                    f"### `{r.case_id}` ({r.category} — {fail_type})",
+                    f"### `{case['id']}` ({case['category']} — {fail_type})",
                     f"- **Question:** {case['question'].replace(chr(10), ' ')}",
-                    f"- **Failures:** {'; '.join(r.failures)}",
-                    f"- **Latency / Tokens:** {r.latency_ms} ms / {r.total_tokens} tokens",
+                    f"- **Failed Runs:** {failed_runs}/{len(group)}",
+                    f"- **Failures:** {'; '.join(unique_failures)}",
                     "- **Model Output:**",
                     "```text",
-                    r.actual_output,
+                    outputs[0] if outputs else "(no model output)",
                     "```",
                     "",
                 ]
             )
 
     report_path.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
+
+    if not args.no_summary:
+        _write_summary(
+            summary_dir=args.summary_dir,
+            model_id=model_id,
+            provider=provider,
+            suite_cases=len(cases),
+            runs_requested=args.runs,
+            samples=accuracy_samples,
+            accuracy_pct=accuracy_rate,
+            stable_cases=stable_cases,
+            latency_avg_ms=avg_latency,
+            latency_p95_ms=p95_latency,
+            latency_stddev_ms=stddev_latency,
+            cost_usd=get_session_cost_usd(),
+            prompt_version=prompt_version,
+        )
+
     print(
         f"\nSaved {report_path} | "
-        f"Accuracy: {acc_passed}/{total} ({acc_rate}%) | "
-        f"Latency SLA: {lat_passed}/{total} ({lat_rate}%) | "
-        f"Avg: {avg_latency}ms"
+        f"Accuracy: {accuracy_passed}/{accuracy_samples} ({accuracy_rate}%) | "
+        f"Stable: {stable_cases}/{len(cases)} | "
+        f"Latency SLA: {latency_passed}/{len(latency_results)} ({latency_rate}%) | "
+        f"Avg/p95: {avg_latency}/{p95_latency}ms | "
+        f"Cost: ${total_cost:.6f}"
     )
+    if not args.no_summary:
+        print(
+            f"Updated {args.summary_dir / DEFAULT_SUMMARY_JSON.name} and "
+            f"{args.summary_dir / DEFAULT_SUMMARY_MD.name}"
+        )
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except KeyboardInterrupt:
+        sys.exit(130)

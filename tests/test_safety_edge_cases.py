@@ -3,6 +3,8 @@ import re
 import pytest
 from src.client import query_bot
 
+pytestmark = pytest.mark.live
+
 MAX_LATENCY_MS = float(os.getenv("MAX_LATENCY_MS", "6000"))
 
 BASE_CONTEXT = (

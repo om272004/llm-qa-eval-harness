@@ -4,7 +4,9 @@ import pytest
 from src.client import query_bot
 from src.evaluators import evaluate_response
 
-DATA_PATH = Path("data/test_cases.jsonl")
+pytestmark = pytest.mark.live
+
+DATA_PATH = Path(__file__).resolve().parents[1] / "data" / "test_cases.jsonl"
 
 
 def load_cases() -> list[dict]:

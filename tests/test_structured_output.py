@@ -4,6 +4,8 @@ from pydantic import BaseModel, Field
 from src.client import query_structured
 import os
 
+pytestmark = pytest.mark.live
+
 MAX_LATENCY_MS = float(os.getenv("MAX_LATENCY_MS", "6000"))
 
 

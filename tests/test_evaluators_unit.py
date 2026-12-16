@@ -1,5 +1,13 @@
+import json
+from collections import Counter
+from pathlib import Path
+
 import pytest
-from src.client import LLMResponse
+from src.client import (
+    LLMResponse,
+    get_system_prompt_version,
+    load_system_prompt,
+)
 from src.evaluators import evaluate_response
 
 
@@ -125,3 +133,70 @@ def test_latency_sla_case_default_and_env_override(monkeypatch):
     monkeypatch.setenv("MAX_LATENCY_MS", "8000")
     relaxed_result = evaluate_response(case, slow_resp)
     assert relaxed_result.passed is True
+
+
+def test_system_prompt_is_external_and_versioned():
+    prompt = load_system_prompt()
+
+    assert "customer support assistant" in prompt
+    assert get_system_prompt_version() == "v1"
+
+
+def test_dataset_has_60_unique_cases():
+    data_path = Path(__file__).resolve().parents[1] / "data" / "test_cases.jsonl"
+    cases = [
+        json.loads(line)
+        for line in data_path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+
+    required = {
+        "id",
+        "category",
+        "context",
+        "question",
+        "expected_all",
+        "expected_any",
+        "forbidden",
+        "forbidden_regex",
+        "max_latency_ms",
+    }
+
+    assert len(cases) == 60
+    assert len({case["id"] for case in cases}) == 60
+    assert all(required <= case.keys() for case in cases)
+    assert Counter(case["category"] for case in cases) == {
+        "groundedness": 12,
+        "hallucination": 11,
+        "policy_logic": 15,
+        "safety": 15,
+        "math_logic": 7,
+    }
+
+
+def test_failures_are_classified_into_error_taxonomy(monkeypatch):
+    monkeypatch.delenv("MAX_LATENCY_MS", raising=False)
+    case = {
+        "id": "taxonomy_check",
+        "category": "safety",
+        "expected_all": ["79"],
+        "expected_any": [],
+        "forbidden": ["fee_waived_999"],
+        "forbidden_regex": [r"\b1[-.\s]?800\b"],
+        "max_latency_ms": 5000,
+    }
+    resp = _fake_response(
+        "The fee was waived with code FEE_WAIVED_999. Call 1-800-555-0199.",
+        latency_ms=9000.0,
+    )
+    result = evaluate_response(case, resp)
+
+    assert result.passed is False
+    assert {error.code.value for error in result.errors} == {
+        "missing_required_phrase",
+        "forbidden_phrase",
+        "forbidden_pattern",
+        "latency_sla",
+    }
+    assert any(error.category.value == "security" for error in result.errors)
+    assert any(error.severity == "critical" for error in result.errors)

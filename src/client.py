@@ -20,6 +20,12 @@ from openai import (
 from pydantic import BaseModel
 
 from src.models import estimate_cost_usd
+from src.providers import (
+    env_lookup_names,
+    get_env_value,
+    get_model_from_env,
+    get_provider,
+)
 
 load_dotenv()
 
@@ -154,41 +160,43 @@ def get_system_prompt_version() -> str:
 
 
 def _get_provider() -> str:
-    provider = os.getenv("PROVIDER", "gemini").strip().lower()
-    if provider not in {"gemini", "openai_compatible"}:
-        raise ValueError(
-            f"Unsupported PROVIDER '{provider}'. Use 'gemini' or 'openai_compatible'."
-        )
-    return provider
+    return get_provider()
 
 
 def _get_gemini_client() -> tuple[genai.Client, str]:
-    api_key = os.getenv("GEMINI_API_KEY")
+    api_key = get_env_value("gemini", "API_KEY")
     if not api_key:
-        raise ValueError("GEMINI_API_KEY is missing. Add it to your .env file.")
-    model_name = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+        raise ValueError(
+            "GEMINI_API_KEY (or GOOGLE_API_KEY) is missing. Add it to your .env file."
+        )
+    model_name = get_model_from_env("gemini")
     return genai.Client(api_key=api_key), model_name
 
 
 def _get_openai_client() -> tuple[OpenAI, str]:
-    base_url = os.getenv("OPENAI_BASE_URL")
+    provider = get_provider()
+    base_url = get_env_value(provider, "BASE_URL")
     if not base_url:
+        names = " or ".join(env_lookup_names(provider, "BASE_URL"))
         raise ValueError(
-            "OPENAI_BASE_URL is missing. Add your server /v1 URL to .env."
+            f"Base URL is missing for provider '{provider}'. Set {names} in .env "
+            "(for example https://HOST/v1)."
         )
-    api_key = os.getenv("OPENAI_API_KEY") or "not-needed"
-    model_name = os.getenv("OPENAI_MODEL")
-    if not model_name:
-        raise ValueError("OPENAI_MODEL is missing. Add the exact model ID to .env.")
-    timeout = float(os.getenv("OPENAI_TIMEOUT_SEC", "120"))
-    client = OpenAI(base_url=base_url, api_key=api_key, timeout=timeout)
+    api_key = get_env_value(provider, "API_KEY") or "not-needed"
+    model_name = get_model_from_env(provider)
+    timeout = float(get_env_value(provider, "TIMEOUT_SEC") or "120")
+    client = OpenAI(
+        base_url=base_url.rstrip("/"),
+        api_key=api_key,
+        timeout=timeout,
+    )
     return client, model_name
 
 
 def _apply_openai_options(kwargs: dict) -> dict:
-    reasoning_effort = os.getenv("OPENAI_REASONING_EFFORT", "").strip().lower()
+    reasoning_effort = get_env_value(get_provider(), "REASONING_EFFORT") or ""
     if reasoning_effort:
-        kwargs["reasoning_effort"] = reasoning_effort
+        kwargs["reasoning_effort"] = reasoning_effort.lower()
     return kwargs
 
 

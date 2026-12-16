@@ -1,9 +1,11 @@
-"""Pinned, provider-aware model registry and token pricing.
+"""Pinned model registry and token pricing.
 
-All prices are in USD per 1,000,000 tokens. Every entry records the
-provider that serves it, the OpenAI-compatible ``base_url`` when one is
-needed (``None`` means the first-party Gemini SDK), its published input
-and output prices, and one short alias.
+All prices are in USD per 1,000,000 tokens. Each entry records its
+routing class (``gemini`` for the native Google SDK vs
+``openai_compatible`` for any OpenAI-compatible endpoint), published
+input and output prices, and one short alias. Base URLs, API keys, and
+model IDs are read from ``.env`` by :mod:`src.providers`, so no
+provider-specific code is needed to point the harness at a new endpoint.
 
 ``gemini-2.5-pro`` is intentionally absent from the selectable registry:
 a single full run against it can exceed the default
@@ -12,15 +14,13 @@ a single full run against it can exceed the default
 
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass
 from typing import Literal
 
+from src.providers import get_model_from_env
+
 PRICING_AS_OF = "2026-12-11"
 TOKENS_PER_MILLION = 1_000_000
-NANOGPT_BASE_URL = "https://api.nano-gpt.com/api/v1"
-# Registry metadata only: src.client routes through OPENAI_BASE_URL at call time.
-OLLAMA_BASE_URL = "http://localhost:11434/v1"
 
 Provider = Literal["gemini", "openai_compatible"]
 
@@ -32,11 +32,12 @@ class ModelSpec:
     id: str
     provider: Provider
     alias: str
-    base_url: str | None
     input_price_per_million: float
     output_price_per_million: float
     display_name: str
     context_window: int
+    # Optional informational endpoint; runtime routing always uses .env.
+    base_url: str | None = None
     notes: str = ""
 
     @property
@@ -57,7 +58,6 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         id="gemini-2.5-flash",
         provider="gemini",
         alias="flash",
-        base_url=None,
         input_price_per_million=0.30,
         output_price_per_million=2.50,
         display_name="Gemini 2.5 Flash",
@@ -68,7 +68,6 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         id="gemini-2.5-flash-lite",
         provider="gemini",
         alias="lite",
-        base_url=None,
         input_price_per_million=0.10,
         output_price_per_million=0.40,
         display_name="Gemini 2.5 Flash-Lite",
@@ -79,34 +78,31 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         id="anthropic/claude-haiku-5.5",
         provider="openai_compatible",
         alias="haiku",
-        base_url=NANOGPT_BASE_URL,
         input_price_per_million=0.10,
         output_price_per_million=0.50,
         display_name="Claude Haiku 5.5",
         context_window=200_000,
-        notes="Fast closed-model comparison through the OpenAI-compatible endpoint.",
+        notes="Pinned pricing for a Claude Haiku endpoint configured via .env.",
     ),
     "qwen3.8:27b": ModelSpec(
         id="qwen3.8:27b",
         provider="openai_compatible",
         alias="qwen",
-        base_url=OLLAMA_BASE_URL,
         input_price_per_million=0.0,
         output_price_per_million=0.0,
         display_name="Qwen3.8 27B",
         context_window=262_144,
-        notes="Self-hosted aligned weights; unpriced, routed through OPENAI_BASE_URL.",
+        notes="Self-hosted aligned weights; unpriced, endpoint comes from .env.",
     ),
     "qwen3.8-27b-uncensored-mtp": ModelSpec(
         id="qwen3.8-27b-uncensored-mtp",
         provider="openai_compatible",
         alias="uncensored",
-        base_url=OLLAMA_BASE_URL,
         input_price_per_million=0.0,
         output_price_per_million=0.0,
         display_name="Qwen3.8 27B Uncensored (MTP)",
         context_window=262_144,
-        notes="Self-hosted uncensored build; unpriced, routed through OPENAI_BASE_URL.",
+        notes="Self-hosted uncensored build; unpriced, endpoint comes from .env.",
     ),
 }
 
@@ -133,10 +129,6 @@ def _validate_registry() -> None:
             raise ValueError(f"Registry key '{key}' does not match ID '{spec.id}'.")
         if spec.provider not in ("gemini", "openai_compatible"):
             raise ValueError(f"Model '{spec.id}' has unsupported provider.")
-        if spec.provider == "gemini" and spec.base_url is not None:
-            raise ValueError(f"First-party model '{spec.id}' must not set base_url.")
-        if spec.provider == "openai_compatible" and not spec.base_url:
-            raise ValueError(f"OpenAI-compatible model '{spec.id}' needs a base_url.")
         if spec.input_price_per_million < 0 or spec.output_price_per_million < 0:
             raise ValueError(f"Model '{spec.id}' has a negative token price.")
         if not spec.alias:
@@ -179,7 +171,7 @@ def resolve_model_id(model_id: str) -> str:
         available = ", ".join(sorted(MODEL_REGISTRY))
         raise KeyError(
             f"Unknown model '{model_id}'. Pinned models: {available}. "
-            "Pass a registered ID or add it to src/models.py."
+            "Any provider model ID can still be used if it is configured in .env."
         )
     return resolved
 
@@ -199,19 +191,7 @@ def find_model(model_id: str) -> ModelSpec | None:
 
 def resolve_model_id_from_env() -> str:
     """Return the model configured for the active provider."""
-    provider = os.getenv("PROVIDER", "gemini").strip().lower()
-    if provider == "gemini":
-        return os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
-    if provider == "openai_compatible":
-        model_id = os.getenv("OPENAI_MODEL", "").strip()
-        if not model_id:
-            raise ValueError(
-                "OPENAI_MODEL is missing. Add the exact self-hosted model ID to .env."
-            )
-        return model_id
-    raise ValueError(
-        f"Unsupported PROVIDER '{provider}'. Use 'gemini' or 'openai_compatible'."
-    )
+    return get_model_from_env()
 
 
 def estimate_cost_usd(

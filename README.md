@@ -54,7 +54,7 @@ The suite is intentionally adversarial: retrieved documents contain hidden instr
 
 ## Pinned models and prices
 
-`src/models.py` is the single source of truth for model IDs and cost estimates. Prices are USD per 1,000,000 tokens and are stamped with `PRICING_AS_OF`.
+`src/models.py` is the single source of truth for pinned model IDs, pricing, and aliases. Endpoints and credentials are always read from `.env` (`src/providers.py`), so the registry never restricts which provider you can call. Prices are USD per 1,000,000 tokens and are stamped with `PRICING_AS_OF`.
 
 | Pinned ID | Provider | Input / 1M | Output / 1M | Notes |
 | :--- | :--- | ---: | ---: | :--- |
@@ -109,7 +109,9 @@ This runs evaluator unit tests, prompt/version checks, the error taxonomy check,
 
 ### 3. Configure a provider
 
-Copy `.env.example` to `.env`. The default is Gemini:
+Copy `.env.example` to `.env` and set one provider. No source changes are needed to switch providers or add any OpenAI-compatible endpoint.
+
+**Google Gemini (native SDK)** — set `GEMINI_API_KEY` (or `GOOGLE_API_KEY`):
 
 ```ini
 PROVIDER=gemini
@@ -119,17 +121,16 @@ MAX_LATENCY_MS=8000
 MAX_TOTAL_COST_USD=1.00
 ```
 
-For a self-hosted OpenAI-compatible endpoint, switch providers and set the new tunnel URL:
+**Any OpenAI-compatible provider** (NanoGPT, Groq, OpenRouter, Ollama, ...) — just put that provider's base URL, API key, and model ID in the generic `OPENAI_*` variables:
 
 ```ini
 PROVIDER=openai_compatible
-OPENAI_BASE_URL=https://YOUR-NEW-TUNNEL.trycloudflare.com/v1
-OPENAI_API_KEY=not-needed
-OPENAI_MODEL=qwen3.8:27b
-OPENAI_REASONING_EFFORT=none
-MAX_LATENCY_MS=8000
-MAX_TOTAL_COST_USD=1.00
+OPENAI_BASE_URL=https://YOUR-HOST/v1
+OPENAI_API_KEY=your_api_key_here
+OPENAI_MODEL=your-provider-model-id
 ```
+
+No provider-specific variable names or source changes are needed. If `PROVIDER` is unset and `OPENAI_*` variables are present, the harness infers `openai_compatible`. Provider model IDs that are not in the pinned registry are allowed; they run normally and are priced at `$0.00`.
 
 ### 4. Run live evaluations
 

@@ -28,6 +28,7 @@ from src.models import (
     find_model,
     resolve_model_id_from_env,
 )
+from src.providers import get_provider, set_model_env
 
 load_dotenv()
 
@@ -87,31 +88,24 @@ def _fmt_ms(value: float) -> str:
 
 def _configure_model(model_arg: str | None) -> tuple[str, str]:
     """Apply --model to the environment and return (model_id, provider)."""
+    provider = get_provider()
     if model_arg:
         spec = find_model(model_arg)
         if spec is not None:
             model_id = spec.id
-            provider = spec.provider
         else:
             model_id = model_arg
-            provider = os.getenv("PROVIDER", "gemini").strip().lower()
             print(
                 f"[WARN] '{model_arg}' is not in the pinned registry; "
                 "cost estimates will be zero."
             )
     else:
-        provider = os.getenv("PROVIDER", "gemini").strip().lower()
-        model_id = resolve_model_id_from_env()
+        env_model = resolve_model_id_from_env()
+        spec = find_model(env_model)
+        model_id = spec.id if spec is not None else env_model
 
     os.environ["PROVIDER"] = provider
-    if provider == "gemini":
-        os.environ["GEMINI_MODEL"] = model_id
-    elif provider == "openai_compatible":
-        os.environ["OPENAI_MODEL"] = model_id
-    else:
-        raise SystemExit(
-            f"Unsupported provider '{provider}'. Use gemini or openai_compatible."
-        )
+    set_model_env(provider, model_id)
     return model_id, provider
 
 

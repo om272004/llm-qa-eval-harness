@@ -13,8 +13,11 @@ from src.models import (
     MODEL_REGISTRY,
     PRICING_AS_OF,
     estimate_cost_usd,
+    find_model,
     get_model,
+    resolve_model_id_from_env,
 )
+from src.providers import get_env_value, get_provider
 
 
 def test_registry_pins_prices_for_every_model():
@@ -76,11 +79,18 @@ def test_preflight_stops_before_a_capped_call(monkeypatch):
 @pytest.mark.live
 @pytest.mark.budget
 def test_live_query_respects_cost_cap(monkeypatch):
-    provider = os.getenv("PROVIDER", "gemini").strip().lower()
-    if provider != "gemini":
-        pytest.skip("Live cost-cap test requires PROVIDER=gemini")
-    if not os.getenv("GEMINI_API_KEY"):
-        pytest.skip("GEMINI_API_KEY is not configured")
+    provider = get_provider()
+    model_id = resolve_model_id_from_env()
+    spec = find_model(model_id)
+    if spec is None or not spec.billable:
+        pytest.skip(
+            f"Live cost-cap test requires a priced model; '{model_id}' is unpriced"
+        )
+    if provider == "gemini":
+        if not (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")):
+            pytest.skip("GEMINI_API_KEY / GOOGLE_API_KEY is not configured")
+    elif not get_env_value(provider, "BASE_URL"):
+        pytest.skip(f"Base URL for provider '{provider}' is not configured")
 
     reset_cost_tracker()
     monkeypatch.setenv("MAX_TOTAL_COST_USD", "0.000001")

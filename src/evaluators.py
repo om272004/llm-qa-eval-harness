@@ -54,7 +54,7 @@ class EvalResult(BaseModel):
     actual_output: str
     prompt_tokens: int = 0
     completion_tokens: int = 0
-    cost_usd: float = 0.0
+    cost_usd: float | None = 0.0
     errors: list[ErrorTaxonomy] = Field(default_factory=list)
 
 

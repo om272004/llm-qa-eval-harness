@@ -1,0 +1,10 @@
+{
+  "models": {
+    "your-provider-model-id": {
+      "input_price_per_million": 0.10,
+      "output_price_per_million": 0.40,
+      "display_name": "Your Provider Model",
+      "context_window": 128000
+    }
+  }
+}

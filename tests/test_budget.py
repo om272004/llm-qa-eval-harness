@@ -45,8 +45,8 @@ def test_cost_estimate_matches_registry_prices():
     assert estimate_cost_usd(spec.id, 0, 0) == 0.0
 
 
-def test_unregistered_model_is_zero_cost():
-    assert estimate_cost_usd("not-a-registered-model", 1_000_000, 1_000_000) == 0.0
+def test_unregistered_model_cost_is_unknown():
+    assert estimate_cost_usd("not-a-registered-model", 1_000_000, 1_000_000) is None
 
 
 @pytest.mark.budget
@@ -66,6 +66,8 @@ def test_cost_cap_blocks_overspend(monkeypatch):
 def test_preflight_stops_before_a_capped_call(monkeypatch):
     reset_cost_tracker()
     monkeypatch.delenv("MAX_TOTAL_COST_USD", raising=False)
+    monkeypatch.setenv("PROVIDER", "gemini")
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-2.5-flash")
     record_usage("gemini-2.5-flash", 1_000_000, 0)  # $0.30 estimated
     monkeypatch.setenv("MAX_TOTAL_COST_USD", "0.25")
 

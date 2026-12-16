@@ -12,7 +12,7 @@ from dotenv import load_dotenv
 
 from src.client import (
     BudgetExceededError,
-    get_session_cost_usd,
+    get_cost_cap_usd,
     get_system_prompt_version,
     query_bot,
     reset_cost_tracker,
@@ -27,6 +27,7 @@ from src.models import (
     PRICING_AS_OF,
     find_model,
     resolve_model_id_from_env,
+    set_price_override,
 )
 from src.providers import get_provider, set_model_env
 
@@ -89,16 +90,9 @@ def _fmt_ms(value: float) -> str:
 def _configure_model(model_arg: str | None) -> tuple[str, str]:
     """Apply --model to the environment and return (model_id, provider)."""
     provider = get_provider()
-    if model_arg:
+    if model_arg is not None and model_arg.strip():
         spec = find_model(model_arg)
-        if spec is not None:
-            model_id = spec.id
-        else:
-            model_id = model_arg
-            print(
-                f"[WARN] '{model_arg}' is not in the pinned registry; "
-                "cost estimates will be zero."
-            )
+        model_id = spec.id if spec is not None else model_arg.strip()
     else:
         env_model = resolve_model_id_from_env()
         spec = find_model(env_model)
@@ -109,7 +103,21 @@ def _configure_model(model_arg: str | None) -> tuple[str, str]:
     return model_id, provider
 
 
-def _failure_result(case: dict, message: str) -> EvalResult:
+def _apply_price_overrides(args: argparse.Namespace, model_id: str) -> None:
+    if (args.input_price is None) != (args.output_price is None):
+        raise SystemExit(
+            "Provide both --input-price and --output-price (USD per 1M tokens)."
+        )
+    if args.input_price is None:
+        return
+    if args.input_price < 0 or args.output_price < 0:
+        raise SystemExit("--input-price and --output-price must be non-negative.")
+    set_price_override(model_id, args.input_price, args.output_price)
+
+
+def _failure_result(
+    case: dict, message: str, cost_usd: float | None = 0.0
+) -> EvalResult:
     return EvalResult(
         case_id=case["id"],
         category=case["category"],
@@ -118,13 +126,16 @@ def _failure_result(case: dict, message: str) -> EvalResult:
         total_tokens=0,
         failures=[message],
         actual_output="",
+        cost_usd=cost_usd,
         errors=[classify_failure(message)],
     )
 
 
-def _error_result(case: dict, exc: Exception) -> EvalResult:
+def _error_result(
+    case: dict, exc: Exception, cost_usd: float | None = 0.0
+) -> EvalResult:
     message = f"Provider error: {type(exc).__name__}: {exc}"
-    return _failure_result(case, message)
+    return _failure_result(case, message, cost_usd=cost_usd)
 
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -145,7 +156,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--model",
-        help="Pinned model ID or alias from src/models.py (e.g. gemini-2.5-flash).",
+        help="Registry alias/ID (e.g. gemini-2.5-flash) or any raw provider model ID.",
     )
     parser.add_argument(
         "--runs",
@@ -163,7 +174,20 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--budget-usd",
         type=float,
         default=None,
-        help="Hard USD cap for this report process; maps to MAX_TOTAL_COST_USD.",
+        help="Hard USD cap for this report process; maps to MAX_TOTAL_COST_USD. "
+        "Requires known pricing for the selected model.",
+    )
+    parser.add_argument(
+        "--input-price",
+        type=float,
+        default=None,
+        help="USD per 1M input tokens for --model (requires --output-price).",
+    )
+    parser.add_argument(
+        "--output-price",
+        type=float,
+        default=None,
+        help="USD per 1M output tokens for --model (requires --input-price).",
     )
     parser.add_argument(
         "--summary-dir",
@@ -204,7 +228,7 @@ def _write_summary(
     latency_avg_ms: float,
     latency_p95_ms: float,
     latency_stddev_ms: float,
-    cost_usd: float,
+    cost_usd: float | None,
     prompt_version: str,
 ) -> None:
     summary_dir.mkdir(parents=True, exist_ok=True)
@@ -237,7 +261,7 @@ def _write_summary(
         "latency_avg_ms": round(latency_avg_ms, 1),
         "latency_p95_ms": round(latency_p95_ms, 1),
         "latency_stddev_ms": round(latency_stddev_ms, 1),
-        "cost_usd": round(cost_usd, 6),
+        "cost_usd": round(cost_usd, 6) if cost_usd is not None else None,
         "prompt_version": prompt_version,
         "last_run": payload["updated_at"],
     }
@@ -253,7 +277,12 @@ def _render_cross_model_summary(summary_dir: Path, payload: dict) -> None:
         key=lambda item: (-(item[1].get("accuracy_pct") or 0), item[0]),
     ):
         cost = entry.get("cost_usd")
-        cost_text = f"${cost:.6f}" if isinstance(cost, (int, float)) else "n/a"
+        if cost is None:
+            cost_text = "unknown"
+        elif isinstance(cost, (int, float)):
+            cost_text = f"${cost:.6f}"
+        else:
+            cost_text = "n/a"
         accuracy = entry.get("accuracy_pct")
         accuracy_text = f"{accuracy}%" if accuracy is not None else "n/a"
         rows.append(
@@ -307,12 +336,25 @@ def main(argv: list[str] | None = None) -> None:
         if args.budget_usd <= 0:
             raise SystemExit("--budget-usd must be greater than zero")
         os.environ["MAX_TOTAL_COST_USD"] = str(args.budget_usd)
+    _apply_price_overrides(args, model_id)
+    spec = find_model(model_id)
+    if spec is None:
+        if get_cost_cap_usd() is not None:
+            raise SystemExit(
+                f"Cannot enforce MAX_TOTAL_COST_USD for model '{model_id}': "
+                "pricing is unknown. Pass --input-price/--output-price "
+                "(USD per 1M tokens) or add a models.local.json entry."
+            )
+        print(
+            f"[WARN] Pricing for '{model_id}' is unknown; cost will be marked "
+            "unknown. Pass --input-price/--output-price or add a "
+            "models.local.json entry to price it."
+        )
 
     reset_cost_tracker()
     report_path = _pick_report_path(args, model_id)
     report_path.parent.mkdir(parents=True, exist_ok=True)
 
-    spec = find_model(model_id)
     prompt_version = get_system_prompt_version()
     sla_override = os.getenv("MAX_LATENCY_MS", "").strip()
     sla_label = (
@@ -337,7 +379,9 @@ def main(argv: list[str] | None = None) -> None:
                 print(f"\n[STOP] {message}")
                 break
             except Exception as exc:  # keep the report running after provider faults
-                result = _error_result(case, exc)
+                result = _error_result(
+                    case, exc, cost_usd=0.0 if spec is not None else None
+                )
 
             results_by_case[case["id"]].append(result)
             acc_fails, lat_fails = _split_failures(result.failures)
@@ -368,7 +412,13 @@ def main(argv: list[str] | None = None) -> None:
     stddev_latency = round(_pstdev(latencies), 1)
     max_latency = round(max(latencies), 1) if latencies else 0.0
     total_tokens = sum(r.total_tokens for r in all_results)
-    total_cost = round(sum(r.cost_usd for r in all_results), 6)
+    result_costs = [r.cost_usd for r in all_results]
+    cost_known = bool(result_costs) and all(c is not None for c in result_costs)
+    total_cost = (
+        round(sum(c for c in result_costs if c is not None), 6)
+        if cost_known
+        else None
+    )
 
     accuracy_rate = (
         round((accuracy_passed / accuracy_samples) * 100, 1)
@@ -409,7 +459,8 @@ def main(argv: list[str] | None = None) -> None:
         f"{_fmt_ms(avg_latency)} / {_fmt_ms(p95_latency)} / "
         f"{_fmt_ms(stddev_latency)} / {_fmt_ms(max_latency)} ms",
         f"- **Tokens:** {total_tokens:,} total",
-        f"- **Estimated Cost:** ${total_cost:.6f}",
+        "- **Estimated Cost:** "
+        + (f"${total_cost:.6f}" if total_cost is not None else "unknown"),
     ]
     if spec is not None:
         lines.append(
@@ -417,6 +468,11 @@ def main(argv: list[str] | None = None) -> None:
             f"in ${spec.input_price_per_million:.2f}, "
             f"out ${spec.output_price_per_million:.2f} "
             f"(as of {PRICING_AS_OF})"
+        )
+    else:
+        lines.append(
+            "- **Pricing:** unknown (pass --input-price/--output-price or add a "
+            "models.local.json entry)"
         )
     if stopped_reason:
         lines.append(f"- **Run Stopped Early:** {stopped_reason}")
@@ -444,14 +500,19 @@ def main(argv: list[str] | None = None) -> None:
         )
         case_p95 = _percentile(group_latencies, 0.95)
         avg_tokens = round(sum(r.total_tokens for r in group) / len(group))
-        case_cost = sum(r.cost_usd for r in group)
+        group_costs = [r.cost_usd for r in group]
+        if any(c is None for c in group_costs):
+            case_cost_text = "unknown"
+        else:
+            case_cost = sum(c for c in group_costs if c is not None)
+            case_cost_text = f"${case_cost:.6f}"
         unique_failures = sorted({f for r in group for f in r.failures})
         notes = "; ".join(unique_failures) if unique_failures else "OK"
         lines.append(
             f"| `{case['id']}` | {case['category']} | {acc_pass}/{len(group)} | "
             f"{group_lat_pass}/{len(group_latencies)} | "
             f"{_fmt_ms(case_avg_latency)} | {_fmt_ms(case_p95)} | "
-            f"{avg_tokens:,} | ${case_cost:.6f} | {_escape_cell(notes)} |"
+            f"{avg_tokens:,} | {case_cost_text} | {_escape_cell(notes)} |"
         )
 
     taxonomy: dict[str, dict] = {}
@@ -556,17 +617,18 @@ def main(argv: list[str] | None = None) -> None:
             latency_avg_ms=avg_latency,
             latency_p95_ms=p95_latency,
             latency_stddev_ms=stddev_latency,
-            cost_usd=get_session_cost_usd(),
+            cost_usd=total_cost,
             prompt_version=prompt_version,
         )
 
+    cost_summary = f"${total_cost:.6f}" if total_cost is not None else "unknown"
     print(
         f"\nSaved {report_path} | "
         f"Accuracy: {accuracy_passed}/{accuracy_samples} ({accuracy_rate}%) | "
         f"Stable: {stable_cases}/{len(cases)} | "
         f"Latency SLA: {latency_passed}/{len(latency_results)} ({latency_rate}%) | "
         f"Avg/p95: {avg_latency}/{p95_latency}ms | "
-        f"Cost: ${total_cost:.6f}"
+        f"Cost: {cost_summary}"
     )
     if not args.no_summary:
         print(

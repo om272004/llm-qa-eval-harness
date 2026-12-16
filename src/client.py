@@ -19,7 +19,7 @@ from openai import (
 )
 from pydantic import BaseModel
 
-from src.models import estimate_cost_usd
+from src.models import estimate_cost_usd, find_model, resolve_model_id_from_env
 from src.providers import (
     env_lookup_names,
     get_env_value,
@@ -43,11 +43,23 @@ class LLMResponse(BaseModel):
     model: str
     prompt_tokens: int = 0
     completion_tokens: int = 0
-    cost_usd: float = 0.0
+    cost_usd: float | None = 0.0
 
 
 class BudgetExceededError(RuntimeError):
     """Raised when a run would exceed the configured USD cost cap."""
+
+
+class UnknownCostError(RuntimeError):
+    """Raised when a cost cap is set but the model has no known pricing."""
+
+
+def _unknown_pricing_message(model_id: str) -> str:
+    return (
+        f"MAX_TOTAL_COST_USD is set but pricing for model '{model_id}' is unknown. "
+        "Provide --input-price/--output-price to src.report or add a "
+        "models.local.json entry for this model."
+    )
 
 
 _session_cost_usd = 0.0
@@ -79,23 +91,40 @@ def _cost_cap_usd() -> float | None:
     return cap if cap > 0 else None
 
 
+def get_cost_cap_usd() -> float | None:
+    """Return the configured USD cost cap, if any."""
+    return _cost_cap_usd()
+
+
 def _assert_budget_available() -> None:
     cap = _cost_cap_usd()
-    if cap is not None and _session_cost_usd >= cap:
+    if cap is None:
+        return
+    model_id = resolve_model_id_from_env()
+    if find_model(model_id) is None:
+        raise UnknownCostError(_unknown_pricing_message(model_id))
+    if _session_cost_usd >= cap:
         raise BudgetExceededError(
             f"Budget cap exceeded: ${_session_cost_usd:.6f} spent of "
             f"${cap:.6f} allowed. Increase MAX_TOTAL_COST_USD to continue."
         )
 
 
-def record_usage(model_id: str, prompt_tokens: int, completion_tokens: int) -> float:
+def record_usage(
+    model_id: str, prompt_tokens: int, completion_tokens: int
+) -> float | None:
     """Track estimated spend and enforce MAX_TOTAL_COST_USD.
 
     The check happens after recording so the first call that crosses the cap
-    fails the run instead of silently overspending.
+    fails the run instead of silently overspending. Returns None when pricing
+    is unknown; a configured cap is rejected for unknown-priced models.
     """
     global _session_cost_usd
     cost = estimate_cost_usd(model_id, prompt_tokens, completion_tokens)
+    if cost is None:
+        if _cost_cap_usd() is not None:
+            raise UnknownCostError(_unknown_pricing_message(model_id))
+        return None
     _session_cost_usd = round(_session_cost_usd + cost, 8)
 
     cap = _cost_cap_usd()

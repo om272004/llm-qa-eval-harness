@@ -6,16 +6,61 @@ It is built on `pytest`, `pydantic`, `google-genai`, and the `openai` SDK. The c
 
 ---
 
+## Three-step quickstart
+
+1. **Clone and install**
+
+   ```bash
+   git clone <repo-url> llm-qa-eval-harness
+   cd llm-qa-eval-harness
+   python -m venv .venv
+   # Windows PowerShell: .\.venv\Scripts\Activate.ps1
+   # macOS / Linux:
+   source .venv/bin/activate
+   pip install -r requirements.txt
+   ```
+
+2. **Create `.env`** from `.env.example` and paste either a Google API key or an OpenAI-compatible provider's base URL, API key, and model:
+
+   ```ini
+   # Google Gemini
+   PROVIDER=gemini
+   GEMINI_API_KEY=your_api_key_here
+   GEMINI_MODEL=gemini-2.5-flash
+   ```
+
+   or
+
+   ```ini
+   # Any OpenAI-compatible provider (NanoGPT, Groq, OpenRouter, Ollama, ...)
+   PROVIDER=openai_compatible
+   OPENAI_BASE_URL=https://YOUR-HOST/v1
+   OPENAI_API_KEY=your_api_key_here
+   OPENAI_MODEL=your-provider-model-id
+   ```
+
+3. **Run the report with any model ID**
+
+   ```bash
+   python -m src.report --model <any-id>
+   ```
+
+   `<any-id>` may be a registry alias/ID (`flash`, `qwen-aligned`, `gemini-2.5-flash`) or any raw model ID served by the active provider in `.env`. Raw IDs not in the registry are routed through `PROVIDER`/`OPENAI_*` (or Gemini) as configured and their cost is marked **unknown** unless you price them with `--input-price/--output-price` or a `models.local.json` entry.
+
+---
+
 ## Repository structure
 
 ```text
 llm-qa-eval-harness/
 ├── .github/workflows/eval.yml      # Offline tests, live eval, budget gate, report artifact
 ├── data/test_cases.jsonl           # 60 groundedness/hallucination/policy/safety/math cases
+├── models.local.example.json       # Template for local raw-model pricing (models.local.json is gitignored)
 ├── prompts/system_prompt.md        # Versioned prompt (v1) loaded by the client
 ├── src/
 │   ├── __init__.py
-│   ├── models.py                   # Pinned model registry + USD token prices
+│   ├── models.py                   # Pinned model registry, local/CLI pricing, USD token prices
+│   ├── providers.py                # .env provider resolution (Gemini or OpenAI-compatible)
 │   ├── client.py                   # Provider client; loads prompts/, tracks spend
 │   ├── evaluators.py               # Phrase/regex/SLA checks + error taxonomy
 │   └── report.py                   # --model, --runs N, p95/stddev, cross-model summary
@@ -25,6 +70,8 @@ llm-qa-eval-harness/
 │   ├── test_groundedness.py        # Parametrized live suite over all 60 cases
 │   ├── test_structured_output.py   # Pydantic JSON extraction + tool routing
 │   ├── test_safety_edge_cases.py   # Blank input, noise, Hinglish, SQL/XSS, tag spoofing
+│   ├── test_providers.py           # Offline provider env-resolution tests
+│   ├── test_pricing.py             # Offline local/CLI pricing + unknown-cost-cap tests
 │   └── test_budget.py              # Budget marker, registry prices, cost-cap tests
 ├── reports/                        # Per-model scorecards + cross-model summary
 ├── .env.example                    # Default provider: Gemini
@@ -63,9 +110,9 @@ The suite is intentionally adversarial: retrieved documents contain hidden instr
 | `qwen3.8:27b` | OpenAI-compatible | $0.00 | $0.00 | Self-hosted aligned weights |
 | `qwen3.8-27b-uncensored-mtp` | OpenAI-compatible | $0.00 | $0.00 | Self-hosted uncensored build |
 
-Aliases such as `flash`, `qwen`, and `uncensored` resolve to the pinned ID. Unknown IDs are allowed for ad-hoc runs, but they are treated as unpriced (`$0.00`) and the report prints a warning.
+Aliases such as `flash`, `qwen`, and `uncensored` resolve to the pinned ID. Raw model IDs not in the registry are allowed and are routed through the active `PROVIDER` environment settings. They are treated as unknown cost unless you supply `--input-price/--output-price` or add a `models.local.json` entry (copy `models.local.example.json`; `models.local.json` is gitignored).
 
-Token usage from each response is recorded, priced, and accumulated for the process. Set `MAX_TOTAL_COST_USD` (or `--budget-usd`) to abort a run once estimated spend crosses a cap.
+Token usage from each response is recorded, priced, and accumulated for the process. Set `MAX_TOTAL_COST_USD` (or `--budget-usd`) to abort a run once estimated spend crosses a cap. The cap is only enforced when prices are known; if a cap is set for an unknown-priced model, the harness exits and asks for `--input-price/--output-price` or a `models.local.json` entry.
 
 ---
 
@@ -130,7 +177,7 @@ OPENAI_API_KEY=your_api_key_here
 OPENAI_MODEL=your-provider-model-id
 ```
 
-No provider-specific variable names or source changes are needed. If `PROVIDER` is unset and `OPENAI_*` variables are present, the harness infers `openai_compatible`. Provider model IDs that are not in the pinned registry are allowed; they run normally and are priced at `$0.00`.
+No provider-specific variable names or source changes are needed. If `PROVIDER` is unset and `OPENAI_*` variables are present, the harness infers `openai_compatible`. Raw provider model IDs that are not in the pinned registry are allowed; they run normally and their cost is marked unknown unless priced via `--input-price/--output-price` or `models.local.json`.
 
 ### 4. Run live evaluations
 
@@ -154,6 +201,13 @@ pytest -v -m budget
 # One pinned model, three runs per case, default reports/<model>.md path
 python -m src.report --model gemini-2.5-flash --runs 3
 
+# Any raw model ID served by the active provider in .env
+python -m src.report --model <any-id> --runs 1
+
+# Raw model ID with explicit USD-per-1M-token prices and a spend cap
+python -m src.report --model <any-id> \
+  --input-price 0.10 --output-price 0.40 --budget-usd 0.50
+
 # Self-hosted model with a strict spend cap
 python -m src.report --model qwen3.8:27b --runs 1 --budget-usd 0.50
 
@@ -163,6 +217,8 @@ python -m src.report --model gemini-2.5-flash --runs 2 --report reports/gemini_2
 # A historic invocation still works
 python -m src.report reports/latest_eval.md
 ```
+
+To price a raw model without CLI flags, copy `models.local.example.json` to `models.local.json` (gitignored) and add an entry keyed by the model ID with `input_price_per_million` and `output_price_per_million`. If `MAX_TOTAL_COST_USD` or `--budget-usd` is set for a model with unknown pricing, the report exits and asks for `--input-price/--output-price` or a `models.local.json` entry; otherwise it runs and marks the cost as unknown in the report and summary.
 
 Each run writes:
 

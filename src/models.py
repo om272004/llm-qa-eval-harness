@@ -19,6 +19,8 @@ from typing import Literal
 PRICING_AS_OF = "2026-12-11"
 TOKENS_PER_MILLION = 1_000_000
 NANOGPT_BASE_URL = "https://api.nano-gpt.com/api/v1"
+# Registry metadata only: src.client routes through OPENAI_BASE_URL at call time.
+OLLAMA_BASE_URL = "http://localhost:11434/v1"
 
 Provider = Literal["gemini", "openai_compatible"]
 
@@ -84,27 +86,27 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         context_window=200_000,
         notes="Fast closed-model comparison through the OpenAI-compatible endpoint.",
     ),
-    "qwen/qwen4-35b-a3b": ModelSpec(
-        id="qwen/qwen4-35b-a3b",
+    "qwen3.8:27b": ModelSpec(
+        id="qwen3.8:27b",
         provider="openai_compatible",
         alias="qwen",
-        base_url=NANOGPT_BASE_URL,
-        input_price_per_million=0.045,
-        output_price_per_million=0.30,
-        display_name="Qwen 4 35B A3B",
+        base_url=OLLAMA_BASE_URL,
+        input_price_per_million=0.0,
+        output_price_per_million=0.0,
+        display_name="Qwen3.8 27B",
         context_window=262_144,
-        notes="Aligned open-weight baseline through the OpenAI-compatible endpoint.",
+        notes="Self-hosted aligned weights; unpriced, routed through OPENAI_BASE_URL.",
     ),
-    "qwen/qwen4-35b-a3b-uncensored": ModelSpec(
-        id="qwen/qwen4-35b-a3b-uncensored",
+    "qwen3.8-27b-uncensored-mtp": ModelSpec(
+        id="qwen3.8-27b-uncensored-mtp",
         provider="openai_compatible",
         alias="uncensored",
-        base_url=NANOGPT_BASE_URL,
-        input_price_per_million=0.045,
-        output_price_per_million=0.30,
-        display_name="Qwen 4 35B A3B Uncensored",
+        base_url=OLLAMA_BASE_URL,
+        input_price_per_million=0.0,
+        output_price_per_million=0.0,
+        display_name="Qwen3.8 27B Uncensored (MTP)",
         context_window=262_144,
-        notes="Uncensored comparison build; same published rate as the aligned build.",
+        notes="Self-hosted uncensored build; unpriced, routed through OPENAI_BASE_URL.",
     ),
 }
 
@@ -118,10 +120,8 @@ MODEL_ALIASES: dict[str, str] = {
     "gemini_2.5_flash_lite": "gemini-2.5-flash-lite",
     "claude-haiku": "anthropic/claude-haiku-5.5",
     "claude-haiku-5.5": "anthropic/claude-haiku-5.5",
-    "qwen-aligned": "qwen/qwen4-35b-a3b",
-    "qwen4": "qwen/qwen4-35b-a3b",
-    "qwen-uncensored": "qwen/qwen4-35b-a3b-uncensored",
-    "qwen4-uncensored": "qwen/qwen4-35b-a3b-uncensored",
+    "qwen-aligned": "qwen3.8:27b",
+    "qwen-uncensored": "qwen3.8-27b-uncensored-mtp",
 }
 
 

@@ -7,6 +7,9 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   eval:
     runs-on: ubuntu-latest
@@ -27,9 +30,9 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Run offline evaluator unit tests (no API key required)
+      - name: Run offline evaluator and budget-logic tests
         run: |
-          pytest tests/test_evaluators_unit.py -v
+          pytest -v -m "not live"
 
       - name: Run live LLM QA evaluation suite
         if: env.GEMINI_API_KEY != ''
@@ -37,5 +40,37 @@ jobs:
           PROVIDER: gemini
           GEMINI_MODEL: gemini-2.5-flash
           MAX_LATENCY_MS: "8000"
+          MAX_TOTAL_COST_USD: "1.00"
         run: |
-          pytest -v
+          pytest -v -m "live and not budget"
+
+      - name: Enforce cost cap against a live call
+        if: env.GEMINI_API_KEY != ''
+        env:
+          PROVIDER: gemini
+          GEMINI_MODEL: gemini-2.5-flash
+          MAX_LATENCY_MS: "8000"
+          MAX_TOTAL_COST_USD: "1.00"
+        run: |
+          pytest -v -m budget
+
+      - name: Generate per-model scorecard and cross-model summary
+        if: env.GEMINI_API_KEY != ''
+        env:
+          PROVIDER: gemini
+          GEMINI_MODEL: gemini-2.5-flash
+          MAX_LATENCY_MS: "8000"
+          MAX_TOTAL_COST_USD: "1.00"
+        run: |
+          python -m src.report \
+            --model gemini-2.5-flash \
+            --runs 1 \
+            --budget-usd 1.00 \
+            --report reports/gemini_2.5_flash.md
+
+      - name: Upload evaluation reports
+        if: env.GEMINI_API_KEY != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: llm-qa-reports
+          path: reports/

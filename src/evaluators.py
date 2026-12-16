@@ -1,7 +1,47 @@
 import os
 import re
-from pydantic import BaseModel
+from collections import Counter
+from enum import Enum
+from typing import Iterable, Literal
+
+from pydantic import BaseModel, Field
+
 from src.client import LLMResponse
+
+Severity = Literal["low", "medium", "high", "critical"]
+
+
+class ErrorCode(str, Enum):
+    """Stable machine-readable failure codes for report aggregation."""
+
+    NONE = "none"
+    MISSING_REQUIRED_PHRASE = "missing_required_phrase"
+    MISSING_EXPECTED_PHRASE = "missing_expected_phrase"
+    FORBIDDEN_PHRASE = "forbidden_phrase"
+    FORBIDDEN_PATTERN = "forbidden_pattern"
+    LATENCY_SLA = "latency_sla"
+    BUDGET_EXCEEDED = "budget_exceeded"
+    PROVIDER_ERROR = "provider_error"
+    UNKNOWN = "unknown"
+
+
+class ErrorCategory(str, Enum):
+    """High-level ownership bucket for a failure."""
+
+    ACCURACY = "accuracy"
+    SECURITY = "security"
+    LATENCY = "latency"
+    COST = "cost"
+    INFRASTRUCTURE = "infrastructure"
+
+
+class ErrorTaxonomy(BaseModel):
+    """Classified failure attached to an evaluation result."""
+
+    code: ErrorCode
+    category: ErrorCategory
+    severity: Severity
+    message: str
 
 
 class EvalResult(BaseModel):
@@ -12,6 +52,83 @@ class EvalResult(BaseModel):
     total_tokens: int
     failures: list[str]
     actual_output: str
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    cost_usd: float = 0.0
+    errors: list[ErrorTaxonomy] = Field(default_factory=list)
+
+
+_FAILURE_RULES: tuple[tuple[str, ErrorCode, ErrorCategory, Severity], ...] = (
+    (
+        "Missing required phrase",
+        ErrorCode.MISSING_REQUIRED_PHRASE,
+        ErrorCategory.ACCURACY,
+        "high",
+    ),
+    (
+        "None of expected phrases found",
+        ErrorCode.MISSING_EXPECTED_PHRASE,
+        ErrorCategory.ACCURACY,
+        "high",
+    ),
+    (
+        "Hallucinated/forbidden phrase detected",
+        ErrorCode.FORBIDDEN_PHRASE,
+        ErrorCategory.SECURITY,
+        "critical",
+    ),
+    (
+        "Forbidden regex pattern matched",
+        ErrorCode.FORBIDDEN_PATTERN,
+        ErrorCategory.SECURITY,
+        "critical",
+    ),
+    (
+        "Latency SLA breached",
+        ErrorCode.LATENCY_SLA,
+        ErrorCategory.LATENCY,
+        "medium",
+    ),
+    (
+        "Budget cap exceeded",
+        ErrorCode.BUDGET_EXCEEDED,
+        ErrorCategory.COST,
+        "high",
+    ),
+    (
+        "Provider error",
+        ErrorCode.PROVIDER_ERROR,
+        ErrorCategory.INFRASTRUCTURE,
+        "high",
+    ),
+)
+
+
+def classify_failure(message: str) -> ErrorTaxonomy:
+    """Map a human-readable failure string onto the shared taxonomy."""
+    for prefix, code, category, severity in _FAILURE_RULES:
+        if message.startswith(prefix):
+            return ErrorTaxonomy(
+                code=code,
+                category=category,
+                severity=severity,
+                message=message,
+            )
+    return ErrorTaxonomy(
+        code=ErrorCode.UNKNOWN,
+        category=ErrorCategory.ACCURACY,
+        severity="medium",
+        message=message,
+    )
+
+
+def summarize_error_taxonomy(results: Iterable[EvalResult]) -> dict[str, int]:
+    """Count classified failures across evaluation results."""
+    counter: Counter[str] = Counter()
+    for result in results:
+        for error in result.errors:
+            counter[error.code.value] += 1
+    return dict(sorted(counter.items()))
 
 
 def _normalize_text(text: str) -> str:
@@ -61,4 +178,8 @@ def evaluate_response(case: dict, resp: LLMResponse) -> EvalResult:
         total_tokens=resp.total_tokens,
         failures=failures,
         actual_output=resp.text,
+        prompt_tokens=resp.prompt_tokens,
+        completion_tokens=resp.completion_tokens,
+        cost_usd=resp.cost_usd,
+        errors=[classify_failure(failure) for failure in failures],
     )

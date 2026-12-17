@@ -106,11 +106,12 @@ The suite is intentionally adversarial: retrieved documents contain hidden instr
 | Pinned ID | Provider | Input / 1M | Output / 1M | Notes |
 | :--- | :--- | ---: | ---: | :--- |
 | `gemini-2.5-flash` | Gemini API | $0.30 | $2.50 | Default cloud model |
-| `gemini-2.5-pro` | Gemini API | $1.25 | $10.00 | Higher-cost comparison |
+| `gemini-2.5-flash-lite` | Gemini API | $0.10 | $0.40 | Lowest-cost first-party model |
+| `anthropic/claude-haiku-5.5` | OpenAI-compatible | $0.10 | $0.50 | Claude Haiku endpoint via `.env` |
 | `qwen3.8:27b` | OpenAI-compatible | $0.00 | $0.00 | Self-hosted aligned weights |
 | `qwen3.8-27b-uncensored-mtp` | OpenAI-compatible | $0.00 | $0.00 | Self-hosted uncensored build |
 
-Aliases such as `flash`, `qwen`, and `uncensored` resolve to the pinned ID. Raw model IDs not in the registry are allowed and are routed through the active `PROVIDER` environment settings. They are treated as unknown cost unless you supply `--input-price/--output-price` or add a `models.local.json` entry (copy `models.local.example.json`; `models.local.json` is gitignored).
+Aliases such as `flash`, `lite`, `haiku`, `qwen`, and `uncensored` resolve to the pinned ID. Raw model IDs not in the registry are allowed and are routed through the active `PROVIDER` environment settings. They are treated as unknown cost unless you supply `--input-price/--output-price` or add a `models.local.json` entry (copy `models.local.example.json`; `models.local.json` is gitignored).
 
 Token usage from each response is recorded, priced, and accumulated for the process. Set `MAX_TOTAL_COST_USD` (or `--budget-usd`) to abort a run once estimated spend crosses a cap. The cap is only enforced when prices are known; if a cap is set for an unknown-priced model, the harness exits and asks for `--input-price/--output-price` or a `models.local.json` entry.
 

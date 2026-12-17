@@ -108,3 +108,15 @@ def test_report_resolves_registered_alias_on_openai_compatible(monkeypatch):
 
     assert (model_id, provider) == ("qwen3.8:27b", "openai_compatible")
     assert resolve_model_id_from_env() == "qwen3.8:27b"
+
+
+def test_registered_alias_with_mismatched_provider_fails_clearly(monkeypatch):
+    monkeypatch.setenv("PROVIDER", "gemini")
+
+    with pytest.raises(SystemExit) as exc_info:
+        _configure_model("haiku")
+
+    message = str(exc_info.value)
+    assert "openai_compatible" in message
+    assert "gemini" in message
+    assert ".env" in message

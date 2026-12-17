@@ -13,6 +13,8 @@ from src.client import (
     reset_cost_tracker,
 )
 from src.models import (
+    MODEL_REGISTRY,
+    PRICING_AS_OF,
     clear_price_overrides,
     estimate_cost_usd,
     find_model,
@@ -124,6 +126,28 @@ def test_query_preflight_rejects_capped_unknown_model(monkeypatch):
 
     with pytest.raises(UnknownCostError, match="models.local.json"):
         query_bot("AcmeCloud Pro is $79/month.", "How much is Pro?")
+
+
+def test_report_list_models_prints_pinned_models_without_provider(
+    monkeypatch, capsys
+):
+    def fail_query_bot(*args, **kwargs):
+        raise AssertionError("--list-models must not call a provider")
+
+    monkeypatch.setattr("src.report.query_bot", fail_query_bot)
+
+    main(["--list-models"])
+
+    lines = capsys.readouterr().out.splitlines()
+    assert len(lines) == len(MODEL_REGISTRY)
+    rows = {line.split(" | ")[1]: line for line in lines}
+    for spec in MODEL_REGISTRY.values():
+        assert spec.id in rows
+        line = rows[spec.id]
+        assert line.startswith(f"{spec.alias} | {spec.id} | {spec.provider} | ")
+        assert f"${spec.input_price_per_million:.2f}/1M" in line
+        assert f"${spec.output_price_per_million:.2f}/1M" in line
+        assert f"PRICING_AS_OF={PRICING_AS_OF}" in line
 
 
 def test_report_rejects_cost_cap_for_unpriced_model(monkeypatch, tmp_path):

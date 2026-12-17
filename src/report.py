@@ -26,6 +26,7 @@ from src.evaluators import (
 from src.models import (
     PRICING_AS_OF,
     find_model,
+    list_models,
     resolve_model_id_from_env,
     set_price_override,
 )
@@ -145,6 +146,16 @@ def _error_result(
     return _failure_result(case, message, cost_usd=cost_usd)
 
 
+def _print_models() -> None:
+    for spec in list_models():
+        print(
+            f"{spec.alias} | {spec.id} | {spec.provider} | "
+            f"input=${spec.input_price_per_million:.2f}/1M | "
+            f"output=${spec.output_price_per_million:.2f}/1M | "
+            f"PRICING_AS_OF={PRICING_AS_OF}"
+        )
+
+
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Run the LLM QA suite and write a per-model scorecard."
@@ -164,6 +175,11 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--model",
         help="Registry alias/ID (e.g. gemini-2.5-flash) or any raw provider model ID.",
+    )
+    parser.add_argument(
+        "--list-models",
+        action="store_true",
+        help="Print pinned models with provider and prices, then exit.",
     )
     parser.add_argument(
         "--runs",
@@ -327,6 +343,9 @@ def _render_cross_model_summary(summary_dir: Path, payload: dict) -> None:
 
 def main(argv: list[str] | None = None) -> None:
     args = _parse_args(argv)
+    if args.list_models:
+        _print_models()
+        return
     if args.runs < 1:
         raise SystemExit("--runs must be at least 1")
 

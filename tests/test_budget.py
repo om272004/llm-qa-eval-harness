@@ -35,6 +35,10 @@ def test_registry_pins_prices_for_every_model():
 def test_registry_alias_resolves_to_pinned_id():
     assert get_model("flash").id == "gemini-2.5-flash"
     assert get_model("qwen-aligned").id == "qwen3.8:27b"
+    assert get_model("luna").id == "openai/gpt-6-luna"
+    assert get_model("deepseek").id == "deepseek/deepseek-v4.1-flash-1017"
+    assert get_model("qwen4").id == "qwen/qwen4-35b-a3b"
+    assert get_model("lite35").id == "gemini-3.5-flash-lite"
 
 
 def test_cost_estimate_matches_registry_prices():

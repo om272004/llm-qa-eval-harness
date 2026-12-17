@@ -21,7 +21,7 @@ from typing import Literal
 
 from src.providers import get_model_from_env
 
-PRICING_AS_OF = "2026-12-11"
+PRICING_AS_OF = "2026-12-17"
 TOKENS_PER_MILLION = 1_000_000
 LOCAL_MODELS_PATH = Path(__file__).resolve().parent.parent / "models.local.json"
 
@@ -77,6 +77,16 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         context_window=1_048_576,
         notes="Lowest-cost first-party model for high-volume smoke runs.",
     ),
+    "gemini-3.5-flash-lite": ModelSpec(
+        id="gemini-3.5-flash-lite",
+        provider="gemini",
+        alias="lite35",
+        input_price_per_million=0.30,
+        output_price_per_million=2.50,
+        display_name="Gemini 3.5 Flash-Lite",
+        context_window=1_048_576,
+        notes="run on free AI Studio tier; actual billed cost $0",
+    ),
     "anthropic/claude-haiku-5.5": ModelSpec(
         id="anthropic/claude-haiku-5.5",
         provider="openai_compatible",
@@ -86,6 +96,36 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         display_name="Claude Haiku 5.5",
         context_window=200_000,
         notes="Pinned pricing for a Claude Haiku endpoint configured via .env.",
+    ),
+    "openai/gpt-6-luna": ModelSpec(
+        id="openai/gpt-6-luna",
+        provider="openai_compatible",
+        alias="luna",
+        input_price_per_million=0.10,
+        output_price_per_million=0.50,
+        display_name="GPT-6 Luna",
+        context_window=1_100_000,
+        notes="NanoGPT list price; higher above 272k input tokens.",
+    ),
+    "deepseek/deepseek-v4.1-flash-1017": ModelSpec(
+        id="deepseek/deepseek-v4.1-flash-1017",
+        provider="openai_compatible",
+        alias="deepseek",
+        input_price_per_million=0.10,
+        output_price_per_million=0.60,
+        display_name="DeepSeek V4.1 Flash 1017",
+        context_window=1_048_576,
+        notes="NanoGPT list price; October 17, 2026 snapshot.",
+    ),
+    "qwen/qwen4-35b-a3b": ModelSpec(
+        id="qwen/qwen4-35b-a3b",
+        provider="openai_compatible",
+        alias="qwen4",
+        input_price_per_million=0.0225,
+        output_price_per_million=0.15,
+        display_name="Qwen4 35B A3B",
+        context_window=1_048_576,
+        notes="NanoGPT list price; 35B total / 3B active MoE.",
     ),
     "qwen3.8:27b": ModelSpec(
         id="qwen3.8:27b",

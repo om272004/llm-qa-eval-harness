@@ -107,11 +107,17 @@ The suite is intentionally adversarial: retrieved documents contain hidden instr
 | :--- | :--- | ---: | ---: | :--- |
 | `gemini-2.5-flash` | Gemini API | $0.30 | $2.50 | Default cloud model |
 | `gemini-2.5-flash-lite` | Gemini API | $0.10 | $0.40 | Lowest-cost first-party model |
-| `anthropic/claude-haiku-5.5` | OpenAI-compatible | $0.10 | $0.50 | Claude Haiku endpoint via `.env` |
+| `gemini-3.5-flash-lite` | Native Gemini (AI Studio free tier) | $0.30 | $2.50 | run on free AI Studio tier; actual billed cost $0 |
+| `anthropic/claude-haiku-5.5` | OpenAI-compatible (nano-gpt) | $0.10 | $0.50 | Claude Haiku endpoint via `.env` |
+| `openai/gpt-6-luna` | OpenAI-compatible (nano-gpt) | $0.10 | $0.50 | Higher above 272k input tokens |
+| `deepseek/deepseek-v4.1-flash-1017` | OpenAI-compatible (nano-gpt) | $0.10 | $0.60 | October 17, 2026 snapshot |
+| `qwen/qwen4-35b-a3b` | OpenAI-compatible (nano-gpt) | $0.0225 | $0.15 | 35B total / 3B active MoE |
 | `qwen3.8:27b` | OpenAI-compatible | $0.00 | $0.00 | Self-hosted aligned weights |
 | `qwen3.8-27b-uncensored-mtp` | OpenAI-compatible | $0.00 | $0.00 | Self-hosted uncensored build |
 
-Aliases such as `flash`, `lite`, `haiku`, `qwen`, and `uncensored` resolve to the pinned ID. Raw model IDs not in the registry are allowed and are routed through the active `PROVIDER` environment settings. They are treated as unknown cost unless you supply `--input-price/--output-price` or add a `models.local.json` entry (copy `models.local.example.json`; `models.local.json` is gitignored).
+**Routes:** of the five verified targets (`haiku`, `luna`, `deepseek`, `qwen4`, `lite35`), 4 are `openai_compatible` (nano-gpt) and 1 is native `gemini` (AI Studio free tier).
+
+Aliases such as `flash`, `lite`, `haiku`, `luna`, `deepseek`, `qwen4`, `lite35`, `qwen`, and `uncensored` resolve to the pinned ID. Raw model IDs not in the registry are allowed and are routed through the active `PROVIDER` environment settings. They are treated as unknown cost unless you supply `--input-price/--output-price` or add a `models.local.json` entry (copy `models.local.example.json`; `models.local.json` is gitignored).
 
 Token usage from each response is recorded, priced, and accumulated for the process. Set `MAX_TOTAL_COST_USD` (or `--budget-usd`) to abort a run once estimated spend crosses a cap. The cap is only enforced when prices are known; if a cap is set for an unknown-priced model, the harness exits and asks for `--input-price/--output-price` or a `models.local.json` entry.
 

@@ -1,3 +1,5 @@
+import os
+
 import pytest
 
 from src.client import _get_gemini_client, _get_openai_client
@@ -110,13 +112,22 @@ def test_report_resolves_registered_alias_on_openai_compatible(monkeypatch):
     assert resolve_model_id_from_env() == "qwen3.8:27b"
 
 
-def test_registered_alias_with_mismatched_provider_fails_clearly(monkeypatch):
+def test_report_routes_registered_alias_by_spec_provider(monkeypatch):
+    monkeypatch.setenv("PROVIDER", "openai_compatible")
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://api.nano-gpt.com/api/v1")
+    monkeypatch.setenv("OPENAI_API_KEY", "provider-key")
+    monkeypatch.setenv("GEMINI_API_KEY", "gemini-key")
+
+    model_id, provider = _configure_model("lite")
+
+    assert (model_id, provider) == ("gemini-2.5-flash-lite", "gemini")
+    assert os.environ["GEMINI_MODEL"] == "gemini-2.5-flash-lite"
+
+
+def test_registered_alias_with_mismatched_provider_overrides_env(monkeypatch, capsys):
     monkeypatch.setenv("PROVIDER", "gemini")
 
-    with pytest.raises(SystemExit) as exc_info:
-        _configure_model("haiku")
+    model_id, provider = _configure_model("haiku")
 
-    message = str(exc_info.value)
-    assert "openai_compatible" in message
-    assert "gemini" in message
-    assert ".env" in message
+    assert (model_id, provider) == ("anthropic/claude-haiku-5.5", "openai_compatible")
+    assert "overriding PROVIDER=gemini" in capsys.readouterr().out

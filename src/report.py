@@ -89,7 +89,7 @@ def _fmt_ms(value: float) -> str:
 
 def _configure_model(model_arg: str | None) -> tuple[str, str]:
     """Apply --model to the environment and return (model_id, provider)."""
-    provider = get_provider()
+    env_provider = get_provider()
     if model_arg is not None and model_arg.strip():
         spec = find_model(model_arg)
         model_id = spec.id if spec is not None else model_arg.strip()
@@ -98,15 +98,16 @@ def _configure_model(model_arg: str | None) -> tuple[str, str]:
         spec = find_model(env_model)
         model_id = spec.id if spec is not None else env_model
 
-    if spec is not None and spec.provider != provider:
-        raise SystemExit(
-            f"Model '{spec.id}' routes through '{spec.provider}', but PROVIDER is "
-            f"'{provider}'. Change PROVIDER in .env to '{spec.provider}' to use it."
+    effective_provider = spec.provider if spec is not None else env_provider
+    if spec is not None and effective_provider != env_provider:
+        print(
+            f"[INFO] '{model_id}' is pinned to '{spec.provider}'; "
+            f"overriding PROVIDER={env_provider} for this run."
         )
 
-    os.environ["PROVIDER"] = provider
-    set_model_env(provider, model_id)
-    return model_id, provider
+    os.environ["PROVIDER"] = effective_provider
+    set_model_env(effective_provider, model_id)
+    return model_id, effective_provider
 
 
 def _apply_price_overrides(args: argparse.Namespace, model_id: str) -> None:

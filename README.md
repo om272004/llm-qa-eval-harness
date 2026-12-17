@@ -60,7 +60,7 @@ llm-qa-eval-harness/
 ├── src/
 │   ├── __init__.py
 │   ├── models.py                   # Pinned model registry, local/CLI pricing, USD token prices
-│   ├── providers.py                # .env provider resolution (Gemini or OpenAI-compatible)
+│   ├── providers.py                # env-driven route selection: gemini or openai_compatible
 │   ├── client.py                   # Provider client; loads prompts/, tracks spend
 │   ├── evaluators.py               # Phrase/regex/SLA checks + error taxonomy
 │   └── report.py                   # --model, --runs N, p95/stddev, cross-model summary
@@ -70,7 +70,7 @@ llm-qa-eval-harness/
 │   ├── test_groundedness.py        # Parametrized live suite over all 60 cases
 │   ├── test_structured_output.py   # Pydantic JSON extraction + tool routing
 │   ├── test_safety_edge_cases.py   # Blank input, noise, Hinglish, SQL/XSS, tag spoofing
-│   ├── test_providers.py           # Offline provider env-resolution tests
+│   ├── test_providers.py           # Offline provider route-selection tests
 │   ├── test_pricing.py             # Offline local/CLI pricing + unknown-cost-cap tests
 │   └── test_budget.py              # Budget marker, registry prices, cost-cap tests
 ├── reports/                        # Per-model scorecards + cross-model summary

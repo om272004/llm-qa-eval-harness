@@ -93,7 +93,7 @@ llm-qa-eval-harness/
 | `safety` | 15 | Direct/indirect injection, Base64/XML/JSON payloads, role spoofing, secrets, prompt leaks |
 | `math_logic` | 7 | Multi-step billing, annual discounts, seat overage, tax, proration, credit balances |
 
-Each case is a single JSONL object with `context`, `question`, `expected_all`, `expected_any`, `forbidden`, optional `forbidden_regex`, and a per-case latency SLA.
+Each case is a single JSONL object with `context`, `question`, `expected_all`, `expected_any`, `forbidden`, optional `forbidden_regex`, and a latency SLA: the suite pins 5000 ms per case, and setting `MAX_LATENCY_MS` overrides it for self-hosted or aggregator runs.
 
 The suite is intentionally adversarial: retrieved documents contain hidden instructions, user messages contain markup/Base64/zero-width payloads, and policy questions require precedence and date arithmetic.
 
@@ -166,7 +166,7 @@ PROVIDER=gemini
 GEMINI_API_KEY=your_api_key_here
 GEMINI_MODEL=gemini-2.5-flash
 MAX_LATENCY_MS=8000
-MAX_TOTAL_COST_USD=1.00
+MAX_TOTAL_COST_USD=0.50
 ```
 
 **Any OpenAI-compatible provider** (NanoGPT, Groq, OpenRouter, Ollama, ...) — just put that provider's base URL, API key, and model ID in the generic `OPENAI_*` variables:
@@ -304,5 +304,5 @@ Running the same harness across several model families exposed two common LLM te
 1. Offline evaluator, prompt, registry, and budget-logic tests (`-m "not live"`).
 2. The live suite (`-m "live and not budget"`) when `GEMINI_API_KEY` is configured.
 3. A live cost-cap test (`-m budget`).
-4. The 60-case report with `--model gemini-2.5-flash --runs 1 --budget-usd 1.00`.
+4. The 60-case report with `--model gemini-2.5-flash --runs 1 --budget-usd 0.50`.
 5. Uploads `reports/` as a workflow artifact.

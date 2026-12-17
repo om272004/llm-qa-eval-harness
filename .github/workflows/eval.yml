@@ -40,7 +40,7 @@ jobs:
           PROVIDER: gemini
           GEMINI_MODEL: gemini-2.5-flash
           MAX_LATENCY_MS: "8000"
-          MAX_TOTAL_COST_USD: "1.00"
+          MAX_TOTAL_COST_USD: "0.50"
         run: |
           pytest -v -m "live and not budget"
 
@@ -50,7 +50,7 @@ jobs:
           PROVIDER: gemini
           GEMINI_MODEL: gemini-2.5-flash
           MAX_LATENCY_MS: "8000"
-          MAX_TOTAL_COST_USD: "1.00"
+          MAX_TOTAL_COST_USD: "0.50"
         run: |
           pytest -v -m budget
 
@@ -60,12 +60,12 @@ jobs:
           PROVIDER: gemini
           GEMINI_MODEL: gemini-2.5-flash
           MAX_LATENCY_MS: "8000"
-          MAX_TOTAL_COST_USD: "1.00"
+          MAX_TOTAL_COST_USD: "0.50"
         run: |
           python -m src.report \
             --model gemini-2.5-flash \
             --runs 1 \
-            --budget-usd 1.00 \
+            --budget-usd 0.50 \
             --report reports/gemini_2.5_flash.md
 
       - name: Upload evaluation reports

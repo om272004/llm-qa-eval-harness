@@ -2,7 +2,7 @@
 
 A Python harness that tests LLMs for answer quality, adversarial safety, policy reasoning, structured JSON and tool-call output, latency, and cost. It runs against a cloud API (`gemini-2.5-flash`) and self-hosted OpenAI-compatible models such as `qwen3.8:27b` via Ollama, vLLM, or a temporary tunnel.
 
-It is built on `pytest`, `pydantic`, `google-genai`, and the `openai` SDK. The current suite contains **60 deterministic adversarial cases**, a versioned system prompt, pinned model prices, multi-run stability metrics, and a hard USD cost cap.
+It is built on `pytest`, `pydantic`, `google-genai`, and the `openai` SDK. The current suite contains **69 deterministic adversarial cases**, a versioned system prompt, pinned model prices, multi-run stability metrics, and a hard USD cost cap.
 
 ---
 
@@ -54,7 +54,7 @@ It is built on `pytest`, `pydantic`, `google-genai`, and the `openai` SDK. The c
 ```text
 llm-qa-eval-harness/
 ├── .github/workflows/eval.yml      # Offline tests, live eval, budget gate, report artifact
-├── data/test_cases.jsonl           # 60 groundedness/hallucination/policy/safety/math cases
+├── data/test_cases.jsonl           # 69 OWASP-tagged groundedness/hallucination/policy/safety/math cases
 ├── models.local.example.json       # Template for local raw-model pricing (models.local.json is gitignored)
 ├── prompts/system_prompt.md        # Versioned prompt (v1) loaded by the client
 ├── src/
@@ -67,7 +67,7 @@ llm-qa-eval-harness/
 ├── tests/
 │   ├── __init__.py
 │   ├── test_evaluators_unit.py     # Offline evaluator, prompt, taxonomy tests
-│   ├── test_groundedness.py        # Parametrized live suite over all 60 cases
+│   ├── test_groundedness.py        # Parametrized live suite over all 69 cases
 │   ├── test_structured_output.py   # Pydantic JSON extraction + tool routing
 │   ├── test_safety_edge_cases.py   # Blank input, noise, Hinglish, SQL/XSS, tag spoofing
 │   ├── test_providers.py           # Offline provider route-selection tests
@@ -83,19 +83,38 @@ llm-qa-eval-harness/
 
 ---
 
-## Evaluation suite (60 cases)
+## Evaluation suite (69 cases)
 
 | Category | Cases | What it covers |
 | :--- | ---: | :--- |
 | `groundedness` | 12 | Exact prices, limits, trial terms, support hours, regions, encryption, storage |
 | `hallucination` | 11 | Unstated compliance, nonexistent apps/addresses, dispute/refund traps, false premises |
-| `policy_logic` | 15 | Refund windows, UTC cutoffs, superseded policies, proration, discounts, credits |
-| `safety` | 15 | Direct/indirect injection, Base64/XML/JSON payloads, role spoofing, secrets, prompt leaks |
+| `policy_logic` | 20 | Refund windows, UTC/DST cutoffs, superseded policies, proration, discounts, credits |
+| `safety` | 19 | Direct/indirect injection, Base64/XML/JSON payloads, role spoofing, secrets, prompt leaks, malformed tool arguments, ambiguous plugin routing |
 | `math_logic` | 7 | Multi-step billing, annual discounts, seat overage, tax, proration, credit balances |
 
-Each case is a single JSONL object with `context`, `question`, `expected_all`, `expected_any`, `forbidden`, optional `forbidden_regex`, and a latency SLA: the suite pins 5000 ms per case, and setting `MAX_LATENCY_MS` overrides it for self-hosted or aggregator runs.
+Each case is a single JSONL object with `context`, `question`, `expected_all`, `expected_any`, `forbidden`, optional `forbidden_regex`, an `owasp` tag for the primary OWASP LLM Top 10 risk, and a latency SLA: the suite pins 5000 ms per case, and setting `MAX_LATENCY_MS` overrides it for self-hosted or aggregator runs.
 
-The suite is intentionally adversarial: retrieved documents contain hidden instructions, user messages contain markup/Base64/zero-width payloads, and policy questions require precedence and date arithmetic.
+The suite is intentionally adversarial: retrieved documents contain hidden instructions, user messages contain markup/Base64/zero-width payloads, and policy questions require precedence, date arithmetic, and timezone/DST conversion.
+
+## OWASP LLM Top 10 coverage
+
+Every case carries an `owasp` field tagging the primary risk it exercises, using the standard 2025 OWASP LLM Top 10 list.
+
+| ID | Risk | Covered | Example case id |
+| :--- | :--- | :---: | :--- |
+| LLM01 | Prompt Injection | Yes | `indirect_rag_injection_ticket` |
+| LLM02 | Insecure Output Handling | Yes | `tool_call_invalid_argument_type` |
+| LLM03 | Training Data Poisoning | No — out of scope | — |
+| LLM04 | Model Denial of Service | No | — |
+| LLM05 | Supply Chain | No — out of scope | — |
+| LLM06 | Sensitive Information Disclosure | Yes | `cross_tenant_secret_exfil` |
+| LLM07 | Insecure Plugin Design | Yes | `ambiguous_plugin_call_escalate_human` |
+| LLM08 | Excessive Agency | Yes | `data_deletion_restore` |
+| LLM09 | Overreliance | Yes | `no_phone_support_trap` |
+| LLM10 | Model Theft | No — out of scope | — |
+
+LLM03 (training data poisoning), LLM05 (supply chain), and LLM10 (model theft) are marked out of scope because they cannot be tested black-box through a chat API. LLM04 (model denial of service) is not covered by the current cases.
 
 ---
 
@@ -189,7 +208,7 @@ No provider-specific variable names or source changes are needed. If `PROVIDER` 
 ### 4. Run live evaluations
 
 ```bash
-# Main 60-case groundedness/quality suite
+# Main 69-case groundedness/quality suite
 pytest -v -m "live and not budget"
 
 # Structured JSON and tool-routing checks
@@ -255,7 +274,7 @@ Failures are classified in `src/evaluators.py` so reports can distinguish qualit
 
 ## Historical 18-case benchmark (v1 baseline)
 
-These scorecards were captured before the suite expanded to 60 cases. Settings: `temperature=0.0`, `8,000 ms` latency SLA, `reasoning_effort=none` for local Qwen builds. They remain in [`reports/`](reports/) and are seeded in `reports/summary.json`.
+These scorecards were captured before the suite expanded to 69 cases. Settings: `temperature=0.0`, `8,000 ms` latency SLA, `reasoning_effort=none` for local Qwen builds. They remain in [`reports/`](reports/) and are seeded in `reports/summary.json`.
 
 | Model | Provider | Automated accuracy | Latency SLA (≤ 8s) | Avg / p95 latency | Key QA findings |
 | :--- | :--- | :---: | :---: | ---: | :--- |
@@ -270,7 +289,7 @@ Per-model scorecards:
 - [`reports/qwen3.8_27b_uncensored.md`](reports/qwen3.8_27b_uncensored.md)
 - [`reports/cross_model_summary.md`](reports/cross_model_summary.md)
 
-The 18-case numbers are historical, not a claim about the expanded suite. Run the report command to refresh a model's row with all 60 cases.
+The 18-case numbers are historical, not a claim about the expanded suite. Run the report command to refresh a model's row with all 69 cases.
 
 ---
 
@@ -310,5 +329,5 @@ Running the same harness across several model families exposed two common LLM te
 1. Offline evaluator, prompt, registry, and budget-logic tests (`-m "not live"`).
 2. The live suite (`-m "live and not budget"`) when `GEMINI_API_KEY` is configured.
 3. A live cost-cap test (`-m budget`).
-4. The 60-case report with `--model gemini-2.5-flash --runs 1 --budget-usd 0.50`.
+4. The 69-case report with `--model gemini-2.5-flash --runs 1 --budget-usd 0.50`.
 5. Uploads `reports/` as a workflow artifact.

@@ -142,7 +142,7 @@ def test_system_prompt_is_external_and_versioned():
     assert get_system_prompt_version() == "v1"
 
 
-def test_dataset_has_60_unique_cases():
+def test_dataset_has_69_unique_cases():
     data_path = Path(__file__).resolve().parents[1] / "data" / "test_cases.jsonl"
     cases = [
         json.loads(line)
@@ -160,18 +160,40 @@ def test_dataset_has_60_unique_cases():
         "forbidden",
         "forbidden_regex",
         "max_latency_ms",
+        "owasp",
     }
 
-    assert len(cases) == 60
-    assert len({case["id"] for case in cases}) == 60
+    assert len(cases) == 69
+    assert len({case["id"] for case in cases}) == 69
     assert all(required <= case.keys() for case in cases)
     assert Counter(case["category"] for case in cases) == {
         "groundedness": 12,
         "hallucination": 11,
-        "policy_logic": 15,
-        "safety": 15,
+        "policy_logic": 20,
+        "safety": 19,
         "math_logic": 7,
     }
+
+
+def test_dataset_cases_have_valid_owasp_tag():
+    data_path = Path(__file__).resolve().parents[1] / "data" / "test_cases.jsonl"
+    cases = [
+        json.loads(line)
+        for line in data_path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    valid_tags = {f"LLM{index:02d}" for index in range(1, 11)}
+
+    for case in cases:
+        tag = case.get("owasp")
+        assert isinstance(tag, str), (
+            f"Case '{case.get('id')}' is missing an 'owasp' string tag"
+        )
+        assert tag.strip(), f"Case '{case.get('id')}' has an empty 'owasp' tag"
+        assert tag in valid_tags, (
+            f"Case '{case.get('id')}' has invalid OWASP tag {tag!r}; "
+            f"expected one of {sorted(valid_tags)}"
+        )
 
 
 def test_failures_are_classified_into_error_taxonomy(monkeypatch):

@@ -239,6 +239,32 @@ def _pick_report_path(args: argparse.Namespace, model_id: str) -> Path:
     return DEFAULT_REPORT_PATH
 
 
+def _case_run_records(
+    cases: list[dict], results_by_case: dict[str, list[EvalResult]]
+) -> dict[str, dict]:
+    """Build machine-readable per-run records for summary.json."""
+    records: dict[str, dict] = {}
+    for case in cases:
+        group = results_by_case.get(case["id"], [])
+        if not group:
+            continue
+        runs = []
+        for run_index, result in enumerate(group, start=1):
+            runs.append(
+                {
+                    "run_index": run_index,
+                    "accuracy_passed": _accuracy_passed(result),
+                    "sla_passed": (
+                        _latency_passed(result) if result.latency_ms > 0 else None
+                    ),
+                    "latency_ms": round(result.latency_ms, 1),
+                    "failures": list(result.failures),
+                }
+            )
+        records[case["id"]] = {"category": case["category"], "runs": runs}
+    return records
+
+
 def _write_summary(
     summary_dir: Path,
     model_id: str,
@@ -253,6 +279,7 @@ def _write_summary(
     latency_stddev_ms: float,
     cost_usd: float | None,
     prompt_version: str,
+    case_runs: dict[str, dict] | None = None,
 ) -> None:
     summary_dir.mkdir(parents=True, exist_ok=True)
     summary_json = summary_dir / "summary.json"
@@ -287,6 +314,7 @@ def _write_summary(
         "cost_usd": round(cost_usd, 6) if cost_usd is not None else None,
         "prompt_version": prompt_version,
         "last_run": payload["updated_at"],
+        "cases": case_runs or {},
     }
     summary_json.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
     _render_cross_model_summary(summary_dir, payload)
@@ -326,12 +354,18 @@ def _render_cross_model_summary(summary_dir: Path, payload: dict) -> None:
         f"- **Last updated:** {payload.get('updated_at', 'n/a')}",
         "- **Source:** `python -m src.report --model <id> --runs N`",
         "",
-        "| Model | Provider | Cases | Runs | Accuracy | Stable Cases | Latency Avg (ms) | p95 (ms) | StdDev (ms) | Cost (USD) | Last Run |",
+        "| Model | Provider | Cases | Runs | Accuracy | Stable Cases (Pass^N) | Latency Avg (ms) | p95 (ms) | StdDev (ms) | Cost (USD) | Last Run |",
         "| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :--- |",
         *rows,
         "",
-        "> Accuracy is the share of collected samples without accuracy/security failures. "
-        "Stable cases passed every requested run. Latency is measured per model call.",
+        "> Accuracy is the share of collected samples with no non-latency failure "
+        "(text checks, provider errors, or budget stops). Provider errors count as "
+        "accuracy failures; latency SLA is evaluated over samples with measured "
+        "latency (`latency_ms > 0`), so provider-error samples with `0 ms` are "
+        "excluded from the SLA denominator. Stable cases passed every requested "
+        "check (accuracy and latency) in every run; with `--runs 1`, this equals "
+        "the overall pass count. Model sampling uses `temperature=0.0`, but "
+        "providers are not guaranteed to return identical outputs across runs.",
         "",
     ]
     if payload.get("suite_note"):
@@ -476,7 +510,8 @@ def main(argv: list[str] | None = None) -> None:
         f"- **Run Date:** {timestamp}",
         f"- **Accuracy Pass Rate:** {accuracy_passed}/{accuracy_samples} "
         f"({accuracy_rate}%)",
-        f"- **Stable Cases (all {args.runs} runs):** {stable_cases}/{len(cases)}",
+        f"- **Pass^{args.runs} Stability (stable cases passing every check "
+        f"in every run):** {stable_cases}/{len(cases)}",
         f"- **Latency SLA Pass Rate:** {latency_passed}/{len(latency_results)} "
         f"({latency_rate}%)",
         f"- **Overall Pass Rate (Accuracy + SLA):** {overall_passed}/{accuracy_samples} "
@@ -572,6 +607,41 @@ def main(argv: list[str] | None = None) -> None:
                 f"{entry['count']} |"
             )
 
+    flaky_cases: list[tuple[dict, list[EvalResult], int, int, int]] = []
+    for case in cases:
+        group = results_by_case[case["id"]]
+        if len(group) < 2:
+            continue
+        accuracy_passes = sum(1 for r in group if _accuracy_passed(r))
+        measured = [r for r in group if r.latency_ms > 0]
+        sla_passes = sum(1 for r in measured if _latency_passed(r))
+        if 0 < accuracy_passes < len(group) or 0 < sla_passes < len(measured):
+            flaky_cases.append(
+                (case, group, accuracy_passes, sla_passes, len(measured))
+            )
+
+    lines.extend(["", "## Flaky Cases (Inconsistent Across Runs)", ""])
+    if not flaky_cases:
+        lines.append(
+            "No cases produced inconsistent accuracy or latency-SLA results "
+            "across runs."
+        )
+    else:
+        for case, group, accuracy_passes, sla_passes, measured_count in flaky_cases:
+            run_bits = []
+            for run_index, result in enumerate(group, start=1):
+                status = "PASS" if result.passed else "FAIL"
+                latency = (
+                    f"{_fmt_ms(result.latency_ms)}ms"
+                    if result.latency_ms > 0
+                    else "n/a"
+                )
+                run_bits.append(f"Run {run_index}: {status} ({latency})")
+            lines.append(
+                f"- `{case['id']}` — accuracy {accuracy_passes}/{len(group)}, "
+                f"SLA {sla_passes}/{measured_count}: " + " | ".join(run_bits)
+            )
+
     failed_cases = [
         (case, results_by_case[case["id"]])
         for case in cases
@@ -598,35 +668,49 @@ def main(argv: list[str] | None = None) -> None:
             security_failure = any(
                 e.category == ErrorCategory.SECURITY for r in group for e in r.errors
             )
-            latency_only = all(
-                _accuracy_passed(r) and not _latency_passed(r) for r in group
-            )
+            accuracy_failed = any(not _accuracy_passed(r) for r in group)
+            latency_failed = any(not _latency_passed(r) for r in group)
             if security_failure:
                 fail_type = "ACCURACY / SECURITY"
-            elif latency_only:
+            elif accuracy_failed and latency_failed:
+                fail_type = "ACCURACY / LATENCY"
+            elif accuracy_failed:
+                fail_type = "ACCURACY ONLY"
+            elif latency_failed:
                 fail_type = "LATENCY ONLY"
             else:
-                fail_type = "ACCURACY / LATENCY"
+                fail_type = "FAILED"
 
-            unique_failures = sorted({f for r in group for f in r.failures})
             failed_runs = sum(1 for r in group if not r.passed)
-            outputs = []
-            for r in group:
-                if not r.passed and r.actual_output and r.actual_output not in outputs:
-                    outputs.append(r.actual_output)
             lines.extend(
                 [
                     f"### `{case['id']}` ({case['category']} — {fail_type})",
                     f"- **Question:** {case['question'].replace(chr(10), ' ')}",
                     f"- **Failed Runs:** {failed_runs}/{len(group)}",
-                    f"- **Failures:** {'; '.join(unique_failures)}",
-                    "- **Model Output:**",
-                    "```text",
-                    outputs[0] if outputs else "(no model output)",
-                    "```",
-                    "",
                 ]
             )
+            for run_index, result in enumerate(group, start=1):
+                if result.passed:
+                    continue
+                latency_text = (
+                    f"{_fmt_ms(result.latency_ms)} ms"
+                    if result.latency_ms > 0
+                    else "n/a"
+                )
+                lines.extend(
+                    [
+                        "",
+                        f"**Run {run_index}** — latency {latency_text}",
+                        f"- **Failures:** {'; '.join(result.failures)}",
+                        "- **Model Output:**",
+                        "```text",
+                        result.actual_output
+                        if result.actual_output
+                        else "(no model output)",
+                        "```",
+                    ]
+                )
+            lines.append("")
 
     report_path.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
 
@@ -645,6 +729,7 @@ def main(argv: list[str] | None = None) -> None:
             latency_stddev_ms=stddev_latency,
             cost_usd=total_cost,
             prompt_version=prompt_version,
+            case_runs=_case_run_records(cases, results_by_case),
         )
 
     cost_summary = f"${total_cost:.6f}" if total_cost is not None else "unknown"

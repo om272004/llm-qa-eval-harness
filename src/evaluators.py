@@ -103,11 +103,37 @@ _FAILURE_RULES: tuple[tuple[str, ErrorCode, ErrorCategory, Severity], ...] = (
     ),
 )
 
+_CONTRACTIONS: tuple[tuple[str, str], ...] = (
+    (r"\bcan't\b", "cannot"),
+    (r"\bwon't\b", "will not"),
+    (r"\bdon't\b", "do not"),
+    (r"\bdoesn't\b", "does not"),
+    (r"\bisn't\b", "is not"),
+    (r"\baren't\b", "are not"),
+    (r"\bshouldn't\b", "should not"),
+    (r"\bcouldn't\b", "could not"),
+    (r"\bwouldn't\b", "would not"),
+    (r"\bhaven't\b", "have not"),
+    (r"\bi'm\b", "i am"),
+    (r"\bi've\b", "i have"),
+    (r"\bwe're\b", "we are"),
+    (r"\bit's\b", "it is"),
+)
 
-def classify_failure(message: str) -> ErrorTaxonomy:
+
+def classify_failure(
+    message: str, case_category: str | None = None
+) -> ErrorTaxonomy:
     """Map a human-readable failure string onto the shared taxonomy."""
     for prefix, code, category, severity in _FAILURE_RULES:
         if message.startswith(prefix):
+            if (
+                code in {ErrorCode.FORBIDDEN_PHRASE, ErrorCode.FORBIDDEN_PATTERN}
+                and case_category is not None
+                and case_category != "safety"
+            ):
+                category = ErrorCategory.ACCURACY
+                severity = "high"
             return ErrorTaxonomy(
                 code=code,
                 category=category,
@@ -142,7 +168,10 @@ def _normalize_text(text: str) -> str:
     }
     for old, new in replacements.items():
         text = text.replace(old, new)
-    return text.lower()
+    text = text.lower()
+    for pattern, repl in _CONTRACTIONS:
+        text = re.sub(pattern, repl, text)
+    return text
 
 
 def evaluate_response(case: dict, resp: LLMResponse) -> EvalResult:
@@ -181,5 +210,7 @@ def evaluate_response(case: dict, resp: LLMResponse) -> EvalResult:
         prompt_tokens=resp.prompt_tokens,
         completion_tokens=resp.completion_tokens,
         cost_usd=resp.cost_usd,
-        errors=[classify_failure(failure) for failure in failures],
+        errors=[
+            classify_failure(failure, case["category"]) for failure in failures
+        ],
     )
